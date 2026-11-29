@@ -1,0 +1,5 @@
+case,baseline_cuda_wall_ms,current_cuda_wall_ms,wall_speedup,baseline_gaussian_ms,current_gaussian_ms,baseline_allocations,baseline_peak_mib,current_allocations,current_peak_mib,baseline_max_abs,baseline_rmse,current_max_abs,current_rmse
+s0-memorial-n3-l1,15.522,6.950,2.2334,0.003,0.002,6.0,35.593,6.0,35.593,2.980232e-07,1.035776e-08,2.980232e-07,1.035776e-08
+s0-memorial-n3-l5,10.882,9.779,1.1128,1.444,0.681,74.0,56.992,51.0,56.992,2.980232e-07,1.068120e-08,2.980232e-07,1.068120e-08
+s0-memorial-n9-l1,18.638,18.381,1.0140,0.002,0.002,6.0,98.870,6.0,98.870,1.788139e-07,2.339737e-08,1.788139e-07,2.339737e-08
+s0-memorial-n9-l5,26.298,23.968,1.0972,1.875,1.635,146.0,138.684,75.0,138.684,3.576279e-07,2.133411e-08,3.576279e-07,2.133411e-08

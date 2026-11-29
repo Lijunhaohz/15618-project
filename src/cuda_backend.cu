@@ -373,18 +373,25 @@ void expand_device(const float* input, std::size_t input_width, std::size_t inpu
 }
 
 void reduce_device(const float* input, std::size_t width, std::size_t height,
-                   float* output, std::size_t channels) {
+                   float* output, std::size_t channels, float* horizontal) {
     const auto next_width = half_rounded_up(width);
     const auto next_height = half_rounded_up(height);
     const auto horizontal_count = checked_product(checked_product(next_width, height), channels);
     const auto count = checked_product(checked_product(next_width, next_height), channels);
-    DeviceBuffer<float> horizontal(horizontal_count);
     reduce_kernel<<<block_count(horizontal_count), threads_per_block>>>(
-        input, horizontal.get(), width, height, next_width, height, channels, true);
+        input, horizontal, width, height, next_width, height, channels, true);
     check_kernel("CUDA horizontal reduction kernel");
     reduce_kernel<<<block_count(count), threads_per_block>>>(
-        horizontal.get(), output, next_width, height, next_width, next_height, channels, false);
+        horizontal, output, next_width, height, next_width, next_height, channels, false);
     check_kernel("CUDA vertical reduction kernel");
+}
+
+void reduce_device(const float* input, std::size_t width, std::size_t height,
+                   float* output, std::size_t channels) {
+    const auto horizontal_count = checked_product(
+        checked_product(half_rounded_up(width), height), channels);
+    DeviceBuffer<float> horizontal(horizontal_count);
+    reduce_device(input, width, height, output, channels, horizontal.get());
     horizontal.release();
 }
 
@@ -892,6 +899,12 @@ private:
         }
 
         if (events) events->record(2);
+        // The first RGB reduction needs the largest horizontal intermediate.
+        std::unique_ptr<DeviceBuffer<float>> reduction_scratch;
+        if (levels > 1) {
+            const auto count = checked_product(checked_product(half_rounded_up(width), height), 3);
+            reduction_scratch = std::make_unique<DeviceBuffer<float>>(count);
+        }
         // Reduce each exposure independently using the same dimensions at every level.
         for (std::size_t level = 1; level < levels; ++level) {
             const auto& previous_image = gaussian_images.back();
@@ -907,14 +920,16 @@ private:
             for (std::size_t i = 0; i < exposures; ++i) {
                 reduce_device(previous_image.pixels->get() + i * previous_pixels * 3,
                               previous_image.width, previous_image.height,
-                              next_image->get() + i * next_pixels * 3, 3);
+                              next_image->get() + i * next_pixels * 3, 3, reduction_scratch->get());
                 reduce_device(previous_weight.pixels->get() + i * previous_pixels,
                               previous_weight.width, previous_weight.height,
-                              next_weight->get() + i * next_pixels, 1);
+                              next_weight->get() + i * next_pixels, 1, reduction_scratch->get());
             }
             gaussian_images.push_back({next_width, next_height, std::move(next_image)});
             gaussian_weights.push_back({next_width, next_height, std::move(next_weight)});
         }
+
+        if (reduction_scratch) reduction_scratch->release();
 
         if (events) events->record(3);
         // The coarsest Laplacian level is the Gaussian level; finer levels subtract expansion.

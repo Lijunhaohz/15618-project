@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import statistics
+from tempfile import TemporaryDirectory
 from profiling import collect
 from cuda_environment import configure_cuda_environment
 from compact_results import compact_results
@@ -22,6 +23,10 @@ from compact_results import compact_results
 ROOT = Path(__file__).resolve().parents[1]
 TIMING = re.compile(r'^(.*?)\s+median=\s*([\d.eE+-]+) ms\s+min=\s*([\d.eE+-]+) ms\s+max=\s*([\d.eE+-]+) ms$')
 ERROR = re.compile(r'^(.*?): max_abs=([\d.eE+-]+) rmse=([\d.eE+-]+)')
+DEVICE_MEMORY = re.compile(r'^Device memory: trial=(\d+) peak_bytes=(\d+) allocated_bytes=(\d+) allocations=(\d+) live_bytes=(\d+)$')
+CUDA_WALL = 'Fuse incl. transfers (wall)'
+GAUSSIAN = 'Gaussian pyramids (events)'
+CUDA_ERROR = 'Uninstrumented CUDA vs CPU'
 
 
 def positive(value):
@@ -44,6 +49,110 @@ def run(command, log, required=True):
     return result.returncode
 
 
+def build_commands(build, enable_cuda):
+    return [
+        ['cmake', '-S', ROOT, '-B', build, '-DCMAKE_BUILD_TYPE=Release',
+         '-DFUSION_ENABLE_CUDA=' + ('ON' if enable_cuda else 'OFF')],
+        ['cmake', '--build', build, '--parallel'],
+        ['ctest', '--test-dir', build, '--output-on-failure'],
+    ]
+
+
+def select_exposures(files, count):
+    # Spread selections over the whole bracket.
+    return [files[len(files) // 2]] if count == 1 else [
+        files[round(i * (len(files) - 1) / (count - 1))] for i in range(count)]
+
+
+def capture(command):
+    result = subprocess.run(list(map(str, command)), cwd=ROOT, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    if result.returncode:
+        raise RuntimeError(f'Command failed ({result.returncode}): {shlex.join(map(str, command))}'
+                           f'\n{result.stdout[-12000:]}')
+    return result.stdout
+
+
+def compare_baseline(args, scenes, build, output):
+    manifest = json.loads((args.baseline / 'manifest.json').read_text())
+    for field in ('warmups', 'trials'):
+        if manifest['arguments'][field] != getattr(args, field):
+            raise RuntimeError(f'Use --{field} {manifest["arguments"][field]} to match the baseline')
+
+    def baseline_rows(name):
+        with (args.baseline / name).open(newline='') as stream:
+            return list(csv.DictReader(stream))
+
+    timings = {(row['case'], row['metric']): row['median_ms']
+               for row in baseline_rows('timings.csv') if row['backend'] == 'cuda'}
+    memory = {}
+    for row in baseline_rows('device-memory.csv'):
+        memory.setdefault(row['case'], []).append((int(row['peak_bytes']), int(row['allocations'])))
+    errors = {row['case']: (row['max_abs'], row['rmse']) for row in baseline_rows('errors.csv')
+              if row['comparison'] == CUDA_ERROR}
+
+    cases = []
+    for index, (directory, files) in enumerate(scenes):
+        if index >= len(manifest['datasets']):
+            raise RuntimeError(f'No baseline dataset at index {index}: {directory}')
+        baseline_files = manifest['datasets'][index]['files']
+        if [row['sha256'] for row in baseline_files] != [
+                hashlib.sha256(path.read_bytes()).hexdigest() for path in files]:
+            raise RuntimeError(f'Dataset files or ordering differ from baseline: {directory}')
+        baseline_scene = Path(manifest['datasets'][index]['directory']).name
+        for count in sorted(set(args.counts)):
+            for levels in sorted(set(args.levels)):
+                case = f's{index}-{baseline_scene}-n{count}-l{levels}'
+                if (count > len(files) or (case, CUDA_WALL) not in timings or
+                        (case, GAUSSIAN) not in timings or case not in memory or case not in errors):
+                    raise RuntimeError(f'Missing baseline metrics for {case}. Check --counts and --levels.')
+                cases.append((case, levels, select_exposures(files, count)))
+
+    if not args.skip_build:
+        configure_cuda_environment()
+        for command in build_commands(build, True):
+            capture(command)
+
+    def summarize_memory(samples):
+        return (statistics.median(allocations for _, allocations in samples),
+                f'{max(peak for peak, _ in samples) / 2**20:.3f}')
+
+    rows = []
+    for case, levels, selected in cases:
+        text = capture([build / 'cuda_benchmark', '--levels', levels,
+                        '--warmups', args.warmups, '--trials', args.trials, '--', *selected])
+        current_times = {}
+        current_memory = []
+        current_error = None
+        for line in text.splitlines():
+            if match := TIMING.match(line):
+                current_times[match[1]] = match[2]
+            if match := DEVICE_MEMORY.match(line):
+                current_memory.append((int(match[2]), int(match[4])))
+            if (match := ERROR.match(line)) and match[1] == CUDA_ERROR:
+                current_error = (match[2], match[3])
+        if (CUDA_WALL not in current_times or GAUSSIAN not in current_times or
+                len(current_memory) != args.trials or current_error is None):
+            raise RuntimeError(f'Missing CUDA benchmark metrics for {case}')
+        old_wall = timings[case, CUDA_WALL]
+        new_wall = current_times[CUDA_WALL]
+        rows.append([case, old_wall, new_wall, f'{float(old_wall) / float(new_wall):.4f}',
+                     timings[case, GAUSSIAN], current_times[GAUSSIAN],
+                     *summarize_memory(memory[case]), *summarize_memory(current_memory),
+                     *errors[case], *current_error])
+
+    with output.open('x', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['case', 'baseline_cuda_wall_ms', 'current_cuda_wall_ms', 'wall_speedup',
+                         'baseline_gaussian_ms', 'current_gaussian_ms',
+                         'baseline_allocations', 'baseline_peak_mib', 'current_allocations',
+                         'current_peak_mib', 'baseline_max_abs', 'baseline_rmse',
+                         'current_max_abs', 'current_rmse'])
+        writer.writerows(rows)
+    print(f'Saved {output}')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset', action='append', type=Path,
@@ -51,8 +160,9 @@ def main():
     parser.add_argument('--counts', nargs='+', type=positive, default=[1, 3, 5, 9, 15])
     parser.add_argument('--levels', nargs='+', type=positive, default=[1, 2, 3, 4, 5])
     parser.add_argument('--backend', choices=['cpu', 'cuda', 'both'], default='both')
-    parser.add_argument('--build-dir', type=Path, default=ROOT / 'build/experiments')
-    parser.add_argument('--output', type=Path, help='new results directory (must not exist)')
+    parser.add_argument('--build-dir', type=Path, help='build directory (comparison defaults to a temporary build)')
+    parser.add_argument('--output', type=Path, help='new results directory, or new CSV with --baseline')
+    parser.add_argument('--baseline', type=Path, help='compare against a saved experiment directory and write only a CSV')
     parser.add_argument('--trials', type=positive, default=10)
     parser.add_argument('--warmups', type=int, default=2)
     parser.add_argument('--skip-build', action='store_true', help='use an existing compatible Release build')
@@ -87,12 +197,25 @@ def main():
         if not files:
             parser.error(f'no PNG/PPM images: {directory}')
         scenes.append((directory, files))
+    if args.baseline:
+        if args.backend == 'cpu' or args.save_images or args.keep_raw:
+            parser.error('--baseline requires CUDA and is incompatible with --save-images and --keep-raw')
+        if args.skip_build and args.build_dir is None:
+            parser.error('--baseline --skip-build requires --build-dir')
+        if args.output is None:
+            parser.error('--baseline requires --output pointing to a new CSV file')
+        output = args.output.resolve()
+        if output.exists() or not output.parent.is_dir():
+            parser.error('--output must be a new file in an existing directory')
+        with TemporaryDirectory(prefix='fusion-compare-') as temporary:
+            build = args.build_dir.resolve() if args.build_dir else Path(temporary) / 'build'
+            return compare_baseline(args, scenes, build, output)
     if args.backend != 'cpu' and not args.skip_build:
         configure_cuda_environment()
     profiling = args.profile != 'none'
     out = (args.output or ROOT / 'output' / ('experiments-' + datetime.now().strftime('%Y%m%d-%H%M%S'))).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    build = args.build_dir.resolve()
+    build = (args.build_dir or ROOT / 'build/experiments').resolve()
     backends = ['cpu', 'cuda'] if args.backend == 'both' else [args.backend]
     metadata = {'utc': datetime.now(timezone.utc).isoformat(), 'platform': platform.platform(),
                 'arguments': vars(args).copy(),
@@ -112,10 +235,9 @@ def main():
         if shutil.which(command[0]):
             run(command, out / (name + '.txt'), required=False)
     if not args.skip_build:
-        run(['cmake', '-S', ROOT, '-B', build, '-DCMAKE_BUILD_TYPE=Release',
-             '-DFUSION_ENABLE_CUDA=' + ('ON' if 'cuda' in backends else 'OFF')], out / 'configure.log')
-        run(['cmake', '--build', build, '--parallel'], out / 'build.log')
-        run(['ctest', '--test-dir', build, '--output-on-failure'], out / 'tests.log')
+        for command, log in zip(build_commands(build, 'cuda' in backends),
+                                ('configure.log', 'build.log', 'tests.log')):
+            run(command, out / log)
     if (build / 'CMakeCache.txt').exists():
         shutil.copy2(build / 'CMakeCache.txt', out / 'CMakeCache.txt')
     samples_file = (out / 'samples.csv').open('w', newline='')
@@ -134,9 +256,7 @@ def main():
                 if count > len(files):
                     print(f'Skip {directory.name}, {count} exposures: only {len(files)} available')
                     continue
-                # Spread selections over the full bracket rather than taking only dark exposures.
-                selected = [files[len(files) // 2]] if count == 1 else [
-                    files[round(i * (len(files) - 1) / (count - 1))] for i in range(count)]
+                selected = select_exposures(files, count)
                 for levels in sorted(set(args.levels + (args.profile_levels if profiling else []))):
                     case = f's{scene_index}-{directory.name}-n{count}-l{levels}'
                     case_dir = out / case
@@ -156,7 +276,7 @@ def main():
                             sample = re.match(r'^Sample: (.*?) trial=(\d+) ms=([\d.eE+-]+)$', line)
                             if sample:
                                 samples.writerow([case, backend, *sample.groups()])
-                            allocation = re.match(r'^Device memory: trial=(\d+) peak_bytes=(\d+) allocated_bytes=(\d+) allocations=(\d+) live_bytes=(\d+)$', line)
+                            allocation = DEVICE_MEMORY.match(line)
                             if allocation:
                                 memory.writerow([case, *allocation.groups()])
                             match = TIMING.match(line)
