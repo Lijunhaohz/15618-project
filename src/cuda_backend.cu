@@ -9,9 +9,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fusion {
@@ -224,6 +227,19 @@ void validate_weights(const std::vector<WeightMap>& weights) {
 }
 
 constexpr unsigned int threads_per_block = 256;
+constexpr unsigned int reduction_tile_outputs = 64;
+
+enum class NeighborhoodVariant { baseline, tiled, fused, tiled_fused };
+
+NeighborhoodVariant neighborhood_variant() {
+    const char* setting = std::getenv("FUSION_CUDA_NEIGHBORHOOD");
+    const std::string_view value = setting ? setting : "";
+    if (value.empty() || value == "baseline") return NeighborhoodVariant::baseline;
+    if (value == "tiled") return NeighborhoodVariant::tiled;
+    if (value == "fused") return NeighborhoodVariant::fused;
+    if (value == "tiled-fused") return NeighborhoodVariant::tiled_fused;
+    throw std::invalid_argument("FUSION_CUDA_NEIGHBORHOOD must be baseline, tiled, fused, or tiled-fused");
+}
 
 unsigned int block_count(std::size_t work) {
     const auto blocks = work / threads_per_block + (work % threads_per_block != 0);
@@ -290,10 +306,52 @@ __global__ void reduce_kernel(const float* input, float* output,
     }
 }
 
+__global__ void reduce_horizontal_tiled_kernel(const float* input, float* output,
+                                               std::size_t width, std::size_t output_width,
+                                               std::size_t channels, std::size_t tiles_per_row,
+                                               std::size_t tile_count) {
+    extern __shared__ float tile[];
+    for (std::size_t block = blockIdx.x; block < tile_count; block += gridDim.x) {
+        const auto y = block / tiles_per_row;
+        const auto first_output = (block % tiles_per_row) * reduction_tile_outputs;
+        const auto remaining = output_width - first_output;
+        const auto outputs = remaining < reduction_tile_outputs ? remaining : reduction_tile_outputs;
+        const auto first_input = 2 * first_output;
+        const auto input_span = width - first_input;
+        // Two halo samples on each side of the stride-two output centers.
+        const auto tile_samples = 2 * outputs + 3;
+        for (std::size_t i = threadIdx.x; i < tile_samples * channels; i += blockDim.x) {
+            const auto local = i / channels;
+            std::size_t x;
+            if (local < 2) {
+                x = reflected_index(first_input, static_cast<int>(local) - 2, width);
+            } else if (local - 2 < input_span) {
+                x = first_input + local - 2;
+            } else {
+                x = reflected_index(width - 1, static_cast<int>(local - 2 - input_span) + 1, width);
+            }
+            tile[i] = input[(y * width + x) * channels + i % channels];
+        }
+        __syncthreads();
+        for (std::size_t i = threadIdx.x; i < outputs * channels; i += blockDim.x) {
+            const auto local_output = i / channels;
+            const auto channel = i % channels;
+            float value = 0.0f;
+            for (int offset = -2; offset <= 2; ++offset) {
+                const auto sample = 2 * local_output + static_cast<unsigned int>(offset + 2);
+                value += gaussian_coefficient(offset) * tile[sample * channels + channel];
+            }
+            output[(y * output_width + first_output) * channels + i] = value;
+        }
+        __syncthreads();
+    }
+}
+
+template <bool subtract_expansion>
 __global__ void expand_kernel(const float* input, float* output,
                               std::size_t input_width, std::size_t input_height,
                               std::size_t output_width, std::size_t output_height,
-                              std::size_t channels, bool horizontal) {
+                              std::size_t channels, bool horizontal, const float* fine) {
     const std::size_t count = output_width * output_height * channels;
     for (std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          p < count; p += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
@@ -311,7 +369,11 @@ __global__ void expand_kernel(const float* input, float* output,
             value += 2.0f * gaussian_coefficient(offset) *
                      input[(sy * input_width + sx) * channels + channel];
         }
-        output[p] = value;
+        if constexpr (subtract_expansion) {
+            output[p] = fine[p] - value;
+        } else {
+            output[p] = value;
+        }
     }
 }
 
@@ -359,27 +421,43 @@ void check_nonfinite(const DeviceBuffer<int>& flag, const char* message) {
 }
 
 void expand_device(const float* input, std::size_t input_width, std::size_t input_height,
-                   float* output, std::size_t output_width, std::size_t output_height) {
+                   float* output, std::size_t output_width, std::size_t output_height,
+                   const float* fine = nullptr) {
     const auto horizontal_count = checked_product(checked_product(output_width, input_height), 3);
     const auto count = checked_product(checked_product(output_width, output_height), 3);
     DeviceBuffer<float> horizontal(horizontal_count);
-    expand_kernel<<<block_count(horizontal_count), threads_per_block>>>(
-        input, horizontal.get(), input_width, input_height, output_width, input_height, 3, true);
+    expand_kernel<false><<<block_count(horizontal_count), threads_per_block>>>(
+        input, horizontal.get(), input_width, input_height, output_width, input_height, 3, true, nullptr);
     check_kernel("CUDA horizontal expansion kernel");
-    expand_kernel<<<block_count(count), threads_per_block>>>(
-        horizontal.get(), output, output_width, input_height, output_width, output_height, 3, false);
-    check_kernel("CUDA vertical expansion kernel");
+    if (fine) {
+        expand_kernel<true><<<block_count(count), threads_per_block>>>(
+            horizontal.get(), output, output_width, input_height, output_width, output_height, 3, false, fine);
+        check_kernel("CUDA fused vertical expansion and subtraction kernel");
+    } else {
+        expand_kernel<false><<<block_count(count), threads_per_block>>>(
+            horizontal.get(), output, output_width, input_height, output_width, output_height, 3, false, nullptr);
+        check_kernel("CUDA vertical expansion kernel");
+    }
     horizontal.release();
 }
 
 void reduce_device(const float* input, std::size_t width, std::size_t height,
-                   float* output, std::size_t channels, float* horizontal) {
+                   float* output, std::size_t channels, float* horizontal, bool tiled = false) {
     const auto next_width = half_rounded_up(width);
     const auto next_height = half_rounded_up(height);
     const auto horizontal_count = checked_product(checked_product(next_width, height), channels);
     const auto count = checked_product(checked_product(next_width, next_height), channels);
-    reduce_kernel<<<block_count(horizontal_count), threads_per_block>>>(
-        input, horizontal, width, height, next_width, height, channels, true);
+    if (tiled) {
+        const auto tiles_per_row = (next_width - 1) / reduction_tile_outputs + 1;
+        const auto tile_count = checked_product(tiles_per_row, height);
+        const auto blocks = static_cast<unsigned int>(std::min<std::size_t>(tile_count, 65535));
+        const auto shared_bytes = (2 * reduction_tile_outputs + 3) * channels * sizeof(float);
+        reduce_horizontal_tiled_kernel<<<blocks, 128, shared_bytes>>>(
+            input, horizontal, width, next_width, channels, tiles_per_row, tile_count);
+    } else {
+        reduce_kernel<<<block_count(horizontal_count), threads_per_block>>>(
+            input, horizontal, width, height, next_width, height, channels, true);
+    }
     check_kernel("CUDA horizontal reduction kernel");
     reduce_kernel<<<block_count(count), threads_per_block>>>(
         horizontal, output, next_width, height, next_width, next_height, channels, false);
@@ -850,6 +928,9 @@ private:
             throw std::invalid_argument("Invalid fusion pyramid level count");
         }
         const auto exposures = images.size();
+        const auto variant = neighborhood_variant();
+        const bool tiled = variant == NeighborhoodVariant::tiled || variant == NeighborhoodVariant::tiled_fused;
+        const bool fused = variant == NeighborhoodVariant::fused || variant == NeighborhoodVariant::tiled_fused;
         const auto pixels = width * height;
         const auto weight_count = checked_product(pixels, exposures);
         const auto image_count = checked_product(weight_count, 3);
@@ -920,10 +1001,10 @@ private:
             for (std::size_t i = 0; i < exposures; ++i) {
                 reduce_device(previous_image.pixels->get() + i * previous_pixels * 3,
                               previous_image.width, previous_image.height,
-                              next_image->get() + i * next_pixels * 3, 3, reduction_scratch->get());
+                              next_image->get() + i * next_pixels * 3, 3, reduction_scratch->get(), tiled);
                 reduce_device(previous_weight.pixels->get() + i * previous_pixels,
                               previous_weight.width, previous_weight.height,
-                              next_weight->get() + i * next_pixels, 1, reduction_scratch->get());
+                              next_weight->get() + i * next_pixels, 1, reduction_scratch->get(), tiled);
             }
             gaussian_images.push_back({next_width, next_height, std::move(next_image)});
             gaussian_weights.push_back({next_width, next_height, std::move(next_weight)});
@@ -945,16 +1026,24 @@ private:
             } else {
                 const auto& coarse = gaussian_images[level + 1];
                 const auto coarse_count = coarse.width * coarse.height * 3;
-                DeviceBuffer<float> expanded(level_count);
+                std::optional<DeviceBuffer<float>> expanded;
+                if (!fused) expanded.emplace(level_count);
                 for (std::size_t i = 0; i < exposures; ++i) {
-                    expand_device(coarse.pixels->get() + i * coarse_count, coarse.width, coarse.height,
-                                  expanded.get(), fine.width, fine.height);
-                    subtract_kernel<<<block_count(level_count), threads_per_block>>>(
-                        fine.pixels->get() + i * level_count, expanded.get(),
-                        current->get() + i * level_count, level_count);
-                    check_kernel("CUDA Laplacian subtraction kernel");
+                    const auto* coarse_input = coarse.pixels->get() + i * coarse_count;
+                    const auto* fine_input = fine.pixels->get() + i * level_count;
+                    auto* output = current->get() + i * level_count;
+                    if (fused) {
+                        expand_device(coarse_input, coarse.width, coarse.height,
+                                      output, fine.width, fine.height, fine_input);
+                    } else {
+                        expand_device(coarse_input, coarse.width, coarse.height,
+                                      expanded->get(), fine.width, fine.height);
+                        subtract_kernel<<<block_count(level_count), threads_per_block>>>(
+                            fine_input, expanded->get(), output, level_count);
+                        check_kernel("CUDA Laplacian subtraction kernel");
+                    }
                 }
-                expanded.release();
+                if (expanded) expanded->release();
             }
             laplacian.push_back({fine.width, fine.height, std::move(current)});
         }
