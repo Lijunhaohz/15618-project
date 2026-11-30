@@ -114,6 +114,12 @@ if(BUILD_TESTING)
         add_executable(cuda_fusion_validation_tests tests/cuda_fusion_validation_tests.cpp)
         target_link_libraries(cuda_fusion_validation_tests PRIVATE fusion_core)
         add_test(NAME cuda_fusion_validation_synthetic COMMAND cuda_fusion_validation_tests)
+        add_test(NAME cuda_fusion_validation_incremental COMMAND cuda_fusion_validation_tests)
+        set_tests_properties(cuda_fusion_validation_incremental PROPERTIES
+            ENVIRONMENT "FUSION_CUDA_EXECUTION=incremental")
+        add_test(NAME cuda_fusion_validation_batched COMMAND cuda_fusion_validation_tests)
+        set_tests_properties(cuda_fusion_validation_batched PROPERTIES
+            ENVIRONMENT "FUSION_CUDA_EXECUTION=batched;FUSION_CUDA_BATCH_SIZE=2")
         set(validation_images
             "${CMAKE_CURRENT_SOURCE_DIR}/data/basic-test-3/memorial00.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/data/basic-test-3/memorial03.png"

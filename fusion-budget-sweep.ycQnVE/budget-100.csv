@@ -1,0 +1,2 @@
+case,neighborhood,resident_cuda_wall_ms,resident_peak_mib,resident_allocations,resident_max_abs,resident_rmse,incremental_cuda_wall_ms,incremental_peak_mib,incremental_allocations,incremental_max_abs,incremental_rmse,auto_cuda_wall_ms,auto_peak_mib,auto_allocations,auto_max_abs,auto_rmse,budget_mib,auto_selected_mode,auto_batch_size,auto_estimated_peak_mib
+s0-memorial-n14-l5,fused,33.924,206.760,91.0,2.980232e-07,2.372203e-08,37.730,20.866,32.0,2.980232e-07,2.372203e-08,38.300,94.666,32.0,2.980232e-07,2.372203e-08,100,batched,7,94.666

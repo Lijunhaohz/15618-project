@@ -10,6 +10,9 @@ struct CudaStageTimings {
     std::size_t peak_device_bytes = 0;
     std::size_t total_allocated_bytes = 0;
     std::size_t allocation_count = 0;
+    bool resident_execution = true;
+    std::size_t execution_batch_size = 0;
+    std::size_t estimated_peak_bytes = 0;
     float quality_ms = 0.0f;
     float normalization_ms = 0.0f;
     float gaussian_ms = 0.0f;

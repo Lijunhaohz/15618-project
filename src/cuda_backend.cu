@@ -7,6 +7,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace fusion {
@@ -65,9 +68,9 @@ private:
 
 class StageEvents {
 public:
-    StageEvents() {
-        events_.reserve(7);
-        for (int i = 0; i < 7; ++i) events_.push_back(std::make_unique<CudaEvent>());
+    explicit StageEvents(std::size_t count = 7) {
+        events_.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) events_.push_back(std::make_unique<CudaEvent>());
     }
 
     void record(std::size_t index) {
@@ -75,7 +78,7 @@ public:
     }
 
     void finish(detail::CudaStageTimings& timings) {
-        check_cuda(cudaEventSynchronize(events_.back()->get()), "cudaEventSynchronize");
+        wait(6);
         timings.quality_ms = elapsed(0, 1);
         timings.normalization_ms = elapsed(1, 2);
         timings.gaussian_ms = elapsed(2, 3);
@@ -83,10 +86,17 @@ public:
         timings.blend_ms = elapsed(4, 5);
         timings.reconstruction_ms = elapsed(5, 6);
         timings.pipeline_ms = elapsed(0, 6);
+        release();
+    }
+
+    void wait(std::size_t index) {
+        check_cuda(cudaEventSynchronize(events_[index]->get()), "cudaEventSynchronize");
+    }
+
+    void release() {
         for (auto& event : events_) event->release();
     }
 
-private:
     float elapsed(std::size_t start, std::size_t end) const {
         float milliseconds = 0.0f;
         check_cuda(cudaEventElapsedTime(&milliseconds, events_[start]->get(), events_[end]->get()),
@@ -94,6 +104,7 @@ private:
         return milliseconds;
     }
 
+private:
     std::vector<std::unique_ptr<CudaEvent>> events_;
 };
 
@@ -241,6 +252,18 @@ NeighborhoodVariant neighborhood_variant() {
     throw std::invalid_argument("FUSION_CUDA_NEIGHBORHOOD must be baseline, tiled, fused, or tiled-fused");
 }
 
+std::optional<std::size_t> positive_environment_value(const char* name) {
+    const char* setting = std::getenv(name);
+    if (!setting) return std::nullopt;
+    const std::string_view value(setting);
+    std::size_t number = 0;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || number == 0) {
+        throw std::invalid_argument(std::string(name) + " must be a positive integer");
+    }
+    return number;
+}
+
 unsigned int block_count(std::size_t work) {
     const auto blocks = work / threads_per_block + (work % threads_per_block != 0);
     return static_cast<unsigned int>(std::min<std::size_t>(blocks, 65535));
@@ -264,6 +287,131 @@ std::size_t max_pyramid_levels(std::size_t width, std::size_t height) {
         ++levels;
     }
     return levels;
+}
+
+struct ExecutionPlan {
+    bool resident;
+    std::size_t batch_size;
+    std::size_t estimated_peak_bytes;
+};
+
+class FusionMemoryEstimate {
+public:
+    FusionMemoryEstimate(std::size_t width, std::size_t height, std::size_t levels, bool fused)
+        : levels_(levels), fused_(fused) {
+        for (std::size_t level = 0; level < levels; ++level) {
+            pixels_[level] = checked_product(width, height);
+            pyramid_pixels_ = add(pyramid_pixels_, pixels_[level]);
+            if (level + 1 < levels) {
+                expansion_[level] = multiply(3, checked_product(width, half_rounded_up(height)));
+            }
+            if (level == 0 && levels > 1) {
+                reduction_ = multiply(3, checked_product(half_rounded_up(width), height));
+            }
+            width = half_rounded_up(width);
+            height = half_rounded_up(height);
+        }
+        for (std::size_t level = 0; level + 1 < levels; ++level) {
+            // Reconstruction holds expansion, output, horizontal scratch, and sometimes a prior result.
+            const auto previous = level + 2 < levels ? multiply(3, pixels_[level + 1]) : 0;
+            reconstruction_ = std::max(reconstruction_,
+                                       add(add(multiply(6, pixels_[level]), expansion_[level]), previous));
+        }
+    }
+
+    std::size_t resident(std::size_t exposures) const {
+        const auto gaussian = multiply(exposures, add(multiply(4, pyramid_pixels_), pixels_[0]));
+        auto peak = add(gaussian, reduction_);
+        auto live = gaussian;
+        for (std::size_t level = 0; level < levels_; ++level) {
+            live = add(live, multiply(exposures, multiply(3, pixels_[level])));
+            const auto expanded = !fused_ && level + 1 < levels_ ? multiply(3, pixels_[level]) : 0;
+            peak = std::max(peak, add(add(live, expansion_[level]), expanded));
+        }
+        return bytes(std::max(peak, add(add(live, multiply(3, pyramid_pixels_)), reconstruction_)));
+    }
+
+    std::size_t batched(std::size_t batch) const {
+        const auto blended = multiply(3, pyramid_pixels_);
+        const auto laplacian = levels_ > 1 ? multiply(3, pixels_[0]) : 0;
+        const auto per_exposure = add(add(multiply(4, pyramid_pixels_), pixels_[0]), laplacian);
+        const auto fixed = add(add(blended, pixels_[0]), std::max(reduction_, expansion_[0]));
+        return bytes(std::max(add(fixed, multiply(batch, per_exposure)), add(blended, reconstruction_)));
+    }
+
+private:
+    // Saturate so an unrepresentably large estimate cannot wrap around and appear to fit.
+    static constexpr auto maximum = std::numeric_limits<std::size_t>::max();
+    static std::size_t add(std::size_t a, std::size_t b) {
+        return b > maximum - a ? maximum : a + b;
+    }
+    static std::size_t multiply(std::size_t a, std::size_t b) {
+        return a && b > maximum / a ? maximum : a * b;
+    }
+    static std::size_t bytes(std::size_t floats) {
+        return add(multiply(floats, sizeof(float)), sizeof(int));
+    }
+
+    std::size_t levels_;
+    bool fused_;
+    std::array<std::size_t, 5> pixels_{}, expansion_{};
+    std::size_t pyramid_pixels_ = 0, reduction_ = 0, reconstruction_ = 0;
+};
+
+ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t levels,
+                             std::size_t exposures, bool fused) {
+    const FusionMemoryEstimate estimate(width, height, levels, fused);
+    const auto budget_mib = positive_environment_value("FUSION_CUDA_MEMORY_BUDGET_MIB");
+    const auto batch_size = positive_environment_value("FUSION_CUDA_BATCH_SIZE");
+    const char* setting = std::getenv("FUSION_CUDA_EXECUTION");
+    const std::string_view mode = setting && *setting ? setting : (budget_mib ? "auto" : "resident");
+    if (mode != "resident" && mode != "incremental" && mode != "batched" && mode != "auto") {
+        throw std::invalid_argument("FUSION_CUDA_EXECUTION must be resident, incremental, batched, or auto");
+    }
+    if (batch_size && mode != "batched") {
+        throw std::invalid_argument("FUSION_CUDA_BATCH_SIZE requires batched execution");
+    }
+    if (mode == "batched" && !batch_size) {
+        throw std::invalid_argument("Batched execution requires FUSION_CUDA_BATCH_SIZE");
+    }
+    if (mode != "auto" && !budget_mib) {
+        if (mode == "resident") return {true, exposures, estimate.resident(exposures)};
+        const auto batch = std::min(batch_size.value_or(1), exposures);
+        return {false, batch, estimate.batched(batch)};
+    }
+
+    const auto budget_bytes = budget_mib ? checked_product(*budget_mib, 1024 * 1024)
+                                         : std::numeric_limits<std::size_t>::max();
+    std::size_t available = 0, total = 0;
+    check_cuda(cudaMemGetInfo(&available, &total), "query available CUDA memory");
+    const auto limit = std::min(available, budget_bytes);
+    const auto resident_bytes = estimate.resident(exposures);
+    if ((mode == "auto" || mode == "resident") && resident_bytes <= limit) {
+        return {true, exposures, resident_bytes};
+    }
+    if (mode == "resident") {
+        throw std::runtime_error("Resident CUDA execution exceeds the memory budget");
+    }
+    if (mode != "auto") {
+        const auto batch = std::min(batch_size.value_or(1), exposures);
+        const auto required = estimate.batched(batch);
+        if (required > limit) throw std::runtime_error("Selected CUDA batch exceeds the memory budget");
+        return {false, batch, required};
+    }
+    const auto minimum = estimate.batched(1);
+    if (minimum > limit) {
+        throw std::runtime_error("Even one exposure needs " + std::to_string(minimum) +
+                                 " bytes of GPU buffers, but only " + std::to_string(limit) +
+                                 " bytes are available under the memory budget");
+    }
+    // The two-pass path can fit all exposures even when the resident path cannot.
+    std::size_t lower = 1, upper = exposures;
+    while (lower < upper) {
+        const auto middle = lower + (upper - lower) / 2 + 1;
+        if (estimate.batched(middle) <= limit) lower = middle;
+        else upper = middle - 1;
+    }
+    return {false, lower, estimate.batched(lower)};
 }
 
 __device__ std::size_t reflected_index(std::size_t index, int offset, std::size_t length) {
@@ -422,22 +570,29 @@ void check_nonfinite(const DeviceBuffer<int>& flag, const char* message) {
 
 void expand_device(const float* input, std::size_t input_width, std::size_t input_height,
                    float* output, std::size_t output_width, std::size_t output_height,
-                   const float* fine = nullptr) {
+                   const float* fine, float* horizontal) {
     const auto horizontal_count = checked_product(checked_product(output_width, input_height), 3);
     const auto count = checked_product(checked_product(output_width, output_height), 3);
-    DeviceBuffer<float> horizontal(horizontal_count);
     expand_kernel<false><<<block_count(horizontal_count), threads_per_block>>>(
-        input, horizontal.get(), input_width, input_height, output_width, input_height, 3, true, nullptr);
+        input, horizontal, input_width, input_height, output_width, input_height, 3, true, nullptr);
     check_kernel("CUDA horizontal expansion kernel");
     if (fine) {
         expand_kernel<true><<<block_count(count), threads_per_block>>>(
-            horizontal.get(), output, output_width, input_height, output_width, output_height, 3, false, fine);
+            horizontal, output, output_width, input_height, output_width, output_height, 3, false, fine);
         check_kernel("CUDA fused vertical expansion and subtraction kernel");
     } else {
         expand_kernel<false><<<block_count(count), threads_per_block>>>(
-            horizontal.get(), output, output_width, input_height, output_width, output_height, 3, false, nullptr);
+            horizontal, output, output_width, input_height, output_width, output_height, 3, false, nullptr);
         check_kernel("CUDA vertical expansion kernel");
     }
+}
+
+void expand_device(const float* input, std::size_t input_width, std::size_t input_height,
+                   float* output, std::size_t output_width, std::size_t output_height,
+                   const float* fine = nullptr) {
+    DeviceBuffer<float> horizontal(checked_product(checked_product(output_width, input_height), 3));
+    expand_device(input, input_width, input_height, output, output_width, output_height,
+                  fine, horizontal.get());
     horizontal.release();
 }
 
@@ -592,6 +747,241 @@ __global__ void normalize_kernel(float* weights, std::size_t pixels,
             weights[i * pixels + p] /= sum;
         }
     }
+}
+
+__global__ void accumulate_weights_kernel(const float* weights, float* sums,
+                                          std::size_t pixels, std::size_t exposures,
+                                          int* invalid_sum) {
+    for (std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         p < pixels; p += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+        float sum = sums[p];
+        for (std::size_t exposure = 0; exposure < exposures; ++exposure) {
+            sum += weights[exposure * pixels + p];
+        }
+        sums[p] = sum;
+        if (invalid_sum && (!isfinite(sum) || sum <= 0.0f)) atomicExch(invalid_sum, 1);
+    }
+}
+
+__global__ void normalize_batch_kernel(float* weights, const float* sums, std::size_t pixels,
+                                       std::size_t count) {
+    for (std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         p < count; p += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+        weights[p] /= sums[p % pixels];
+    }
+}
+
+__global__ void accumulate_blend_kernel(const float* weights, const float* image,
+                                       float* blended, std::size_t pixels,
+                                       std::size_t exposures, int* invalid) {
+    const auto count = pixels * 3;
+    for (std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         p < count; p += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+        float value = blended[p];
+        for (std::size_t exposure = 0; exposure < exposures; ++exposure) {
+            value += weights[exposure * pixels + p / 3] * image[exposure * count + p];
+            if (!isfinite(value)) {
+                atomicExch(invalid, 1);
+                break;
+            }
+        }
+        blended[p] = value;
+    }
+}
+
+RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
+                      std::size_t batch_size, bool tiled, bool fused,
+                      detail::CudaStageTimings* timings) {
+    const auto width = images.front().width;
+    const auto height = images.front().height;
+    const auto pixels = checked_product(width, height);
+    const auto rgb_count = checked_product(pixels, 3);
+    const auto blocks = block_count(pixels);
+    const auto batch_pixels = checked_product(pixels, batch_size);
+    DeviceBuffer<float> sums(pixels), gray(batch_pixels);
+    DeviceBuffer<int> invalid(1);
+    check_cuda(cudaMemset(sums.get(), 0, pixels * sizeof(float)), "clear CUDA weight sums");
+    check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA batched flag");
+
+    std::vector<DeviceLevel> gaussian_images, gaussian_weights, blended;
+    gaussian_images.reserve(levels);
+    gaussian_weights.reserve(levels);
+    blended.reserve(levels);
+    gaussian_images.push_back({width, height, std::make_unique<DeviceBuffer<float>>(
+        checked_product(batch_pixels, 3))});
+    gaussian_weights.push_back({width, height, std::make_unique<DeviceBuffer<float>>(batch_pixels)});
+    auto* image = gaussian_images.front().pixels->get();
+    auto* weights = gaussian_weights.front().pixels->get();
+    const auto upload = [&](std::size_t first, std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i) {
+            check_cuda(cudaMemcpy(image + i * rgb_count, images[first + i].pixels.data(),
+                                  rgb_count * sizeof(float), cudaMemcpyHostToDevice),
+                       "copy exposure to CUDA");
+        }
+    };
+    const auto compute_weights = [&](std::size_t count) {
+        const auto active_pixels = count * pixels;
+        grayscale_kernel<<<block_count(active_pixels), threads_per_block>>>(image, gray.get(), active_pixels);
+        check_kernel("CUDA batched grayscale kernel");
+        weight_kernel<<<block_count(active_pixels), threads_per_block>>>(
+            image, gray.get(), weights, width, height, active_pixels);
+        check_kernel("CUDA batched weight kernel");
+    };
+    std::unique_ptr<StageEvents> events;
+    if (timings) {
+        events = std::make_unique<StageEvents>(4);
+        events->record(2);
+    }
+    // Reuse the phase events for each batch and sum the intervals by stage.
+    detail::CudaStageTimings measured;
+    const auto measure = [&](float detail::CudaStageTimings::* field, const auto& operation) {
+        if (events) events->record(0);
+        operation();
+        if (events) {
+            events->record(1);
+            events->wait(1);
+            measured.*field += events->elapsed(0, 1);
+        }
+    };
+
+    // Pass one keeps only the sum across exposures, in input order.
+    for (std::size_t first = 0; first < images.size();) {
+        const auto count = std::min(batch_size, images.size() - first);
+        upload(first, count);
+        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count); });
+        first += count;
+        measure(&detail::CudaStageTimings::normalization_ms, [&] {
+            accumulate_weights_kernel<<<blocks, threads_per_block>>>(
+                weights, sums.get(), pixels, count, first == images.size() ? invalid.get() : nullptr);
+            check_kernel("CUDA weight sum accumulation kernel");
+        });
+    }
+    int invalid_sum = 0;
+    check_cuda(cudaMemcpy(&invalid_sum, invalid.get(), sizeof(int), cudaMemcpyDeviceToHost),
+               "copy CUDA sum flag");
+    if (invalid_sum) {
+        throw std::invalid_argument("Weight sum must be finite and positive at every pixel");
+    }
+
+    // Reuse the same pyramid storage for every batch, including the final partial batch.
+    std::size_t level_width = width, level_height = height;
+    for (std::size_t level = 0; level < levels; ++level) {
+        const auto count = checked_product(level_width, level_height);
+        const auto channels = checked_product(count, 3);
+        if (level > 0) {
+            gaussian_images.push_back({level_width, level_height,
+                                       std::make_unique<DeviceBuffer<float>>(
+                                           checked_product(channels, batch_size))});
+            gaussian_weights.push_back({level_width, level_height,
+                                        std::make_unique<DeviceBuffer<float>>(
+                                            checked_product(count, batch_size))});
+        }
+        blended.push_back({level_width, level_height, std::make_unique<DeviceBuffer<float>>(channels)});
+        check_cuda(cudaMemset(blended.back().pixels->get(), 0, channels * sizeof(float)),
+                   "clear CUDA blended level");
+        level_width = half_rounded_up(level_width);
+        level_height = half_rounded_up(level_height);
+    }
+    std::optional<DeviceBuffer<float>> filter_scratch, laplacian;
+    if (levels > 1) {
+        const auto reduction_count = checked_product(half_rounded_up(width), height);
+        const auto expansion_count = checked_product(width, half_rounded_up(height));
+        filter_scratch.emplace(checked_product(std::max(reduction_count, expansion_count), 3));
+        laplacian.emplace(checked_product(rgb_count, batch_size));
+    }
+
+    // Pass two adds each batch's normalized exposures to the running blended pyramid.
+    for (std::size_t first = 0; first < images.size();) {
+        const auto count = std::min(batch_size, images.size() - first);
+        upload(first, count);
+        first += count;
+        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count); });
+        measure(&detail::CudaStageTimings::normalization_ms, [&] {
+            const auto active_pixels = count * pixels;
+            normalize_batch_kernel<<<block_count(active_pixels), threads_per_block>>>(
+                weights, sums.get(), pixels, active_pixels);
+            check_kernel("CUDA batched normalization kernel");
+        });
+        measure(&detail::CudaStageTimings::gaussian_ms, [&] {
+            for (std::size_t level = 1; level < levels; ++level) {
+                const auto& previous = gaussian_images[level - 1];
+                const auto& next = gaussian_images[level];
+                const auto previous_pixels = previous.width * previous.height;
+                const auto next_pixels = next.width * next.height;
+                for (std::size_t i = 0; i < count; ++i) {
+                    reduce_device(previous.pixels->get() + i * previous_pixels * 3,
+                                  previous.width, previous.height,
+                                  next.pixels->get() + i * next_pixels * 3, 3, filter_scratch->get(), tiled);
+                    reduce_device(gaussian_weights[level - 1].pixels->get() + i * previous_pixels,
+                                  previous.width, previous.height,
+                                  gaussian_weights[level].pixels->get() + i * next_pixels,
+                                  1, filter_scratch->get(), tiled);
+                }
+            }
+        });
+        for (std::size_t level = 0; level < levels; ++level) {
+            const auto& fine = gaussian_images[level];
+            const auto level_pixels = fine.width * fine.height;
+            const auto level_rgb = level_pixels * 3;
+            const float* contribution = fine.pixels->get();
+            if (level + 1 < levels) {
+                const auto& coarse = gaussian_images[level + 1];
+                measure(&detail::CudaStageTimings::laplacian_ms, [&] {
+                    const auto coarse_rgb = coarse.width * coarse.height * 3;
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto* fine_input = fine.pixels->get() + i * level_rgb;
+                        auto* output = laplacian->get() + i * level_rgb;
+                        expand_device(coarse.pixels->get() + i * coarse_rgb, coarse.width, coarse.height,
+                                      output, fine.width, fine.height,
+                                      fused ? fine_input : nullptr, filter_scratch->get());
+                        if (!fused) {
+                            // Each thread reads and overwrites only its own expanded element.
+                            subtract_kernel<<<block_count(level_rgb), threads_per_block>>>(
+                                fine_input, output, output, level_rgb);
+                            check_kernel("CUDA batched Laplacian subtraction kernel");
+                        }
+                    }
+                });
+                contribution = laplacian->get();
+            }
+            measure(&detail::CudaStageTimings::blend_ms, [&] {
+                accumulate_blend_kernel<<<block_count(level_rgb), threads_per_block>>>(
+                    gaussian_weights[level].pixels->get(), contribution, blended[level].pixels->get(),
+                    level_pixels, count, invalid.get());
+                check_kernel("CUDA batched blending kernel");
+            });
+        }
+    }
+    check_nonfinite(invalid, "Non-finite value produced while blending");
+    if (laplacian) laplacian->release();
+    if (filter_scratch) filter_scratch->release();
+    release_levels(gaussian_weights);
+    release_levels(gaussian_images);
+    sums.release();
+    gray.release();
+    DeviceReconstruction reconstructed{};
+    measure(&detail::CudaStageTimings::reconstruction_ms, [&] {
+        reconstructed = reconstruct_device(blended, invalid);
+    });
+    if (events) {
+        events->record(3);
+        events->wait(3);
+        timings->quality_ms = measured.quality_ms;
+        timings->normalization_ms = measured.normalization_ms;
+        timings->gaussian_ms = measured.gaussian_ms;
+        timings->laplacian_ms = measured.laplacian_ms;
+        timings->blend_ms = measured.blend_ms;
+        timings->reconstruction_ms = measured.reconstruction_ms;
+        timings->pipeline_ms = events->elapsed(2, 3);
+        events->release();
+    }
+    RgbImage result{width, height, std::vector<float>(rgb_count)};
+    check_cuda(cudaMemcpy(result.pixels.data(), reconstructed.pixels,
+                          rgb_count * sizeof(float), cudaMemcpyDeviceToHost), "copy CUDA fused image");
+    if (reconstructed.storage) reconstructed.storage->release();
+    release_levels(blended);
+    invalid.release();
+    return result;
 }
 
 class CudaBackend final : public Backend {
@@ -931,6 +1321,13 @@ private:
         const auto variant = neighborhood_variant();
         const bool tiled = variant == NeighborhoodVariant::tiled || variant == NeighborhoodVariant::tiled_fused;
         const bool fused = variant == NeighborhoodVariant::fused || variant == NeighborhoodVariant::tiled_fused;
+        const auto plan = plan_execution(width, height, levels, exposures, fused);
+        if (timings) {
+            timings->resident_execution = plan.resident;
+            timings->execution_batch_size = plan.batch_size;
+            timings->estimated_peak_bytes = plan.estimated_peak_bytes;
+        }
+        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, timings);
         const auto pixels = width * height;
         const auto weight_count = checked_product(pixels, exposures);
         const auto image_count = checked_product(weight_count, 3);

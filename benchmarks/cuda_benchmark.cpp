@@ -66,6 +66,11 @@ int main(int argc, char* argv[]) {
         for (int i = 0; i < args.iterations; ++i) {
             fusion::detail::CudaStageTimings timings;
             profiled = fusion::detail::profile_cuda_fuse(images, args.options, timings);
+            std::cout << "CUDA execution: trial=" << i
+                      << " mode=" << (timings.resident_execution ? "resident" :
+                                      timings.execution_batch_size == 1 ? "incremental" : "batched")
+                      << " batch_size=" << timings.execution_batch_size
+                      << " estimated_peak_bytes=" << timings.estimated_peak_bytes << '\n';
             std::cout << "Device memory: trial=" << i
                       << " peak_bytes=" << timings.peak_device_bytes
                       << " allocated_bytes=" << timings.total_allocated_bytes
@@ -73,6 +78,8 @@ int main(int argc, char* argv[]) {
                       << " live_bytes=" << timings.live_device_bytes << '\n';
             if (timings.peak_device_bytes == 0 || timings.allocation_count == 0)
                 throw std::runtime_error("Device allocation accounting is missing");
+            if (timings.peak_device_bytes > timings.estimated_peak_bytes)
+                throw std::runtime_error("Measured device buffers exceed the execution plan estimate");
             if (timings.live_device_bytes != 0) throw std::runtime_error("Device allocation accounting did not return to zero");
             quality.push_back(timings.quality_ms);
             normalization.push_back(timings.normalization_ms);

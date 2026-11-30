@@ -51,6 +51,26 @@ errors. Output is PNG or PPM; existing output is overwritten, so keep it
 outside input directories. Add `--levels N` to select pyramid depth (default:
 up to five), or use `--help` for options.
 
+### CUDA memory-aware execution
+
+Set a GPU memory budget in MiB to enable automatic execution planning:
+
+```sh
+FUSION_CUDA_MEMORY_BUDGET_MIB=100 \
+  ./scripts/run_cuda_sample.sh --levels 5 --output fused.png data/memorial/
+```
+
+The planner uses the smaller of the budget and the GPU's currently free
+memory. It chooses resident execution when all exposures fit. Otherwise it
+chooses the largest two-pass batch that fits, down to one exposure at a time.
+The estimate covers the GPU buffers allocated by the fusion code.
+
+Without a budget, the default is resident. Set `FUSION_CUDA_EXECUTION=auto`
+to plan using free GPU memory alone, or select `resident`, `incremental`,
+or `batched` explicitly. For `batched`, set `FUSION_CUDA_BATCH_SIZE`.
+To benchmark an automatic plan alongside both reference modes, pass
+`--compare-execution --memory-budget-mib 100` to `scripts/run_experiments.py`.
+
 After running the corresponding script, build and run tests and timings:
 
 ```sh

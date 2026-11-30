@@ -1,0 +1,7 @@
+case,neighborhood,resident_cuda_wall_ms,resident_peak_mib,resident_allocations,resident_max_abs,resident_rmse,incremental_cuda_wall_ms,incremental_peak_mib,incremental_allocations,incremental_max_abs,incremental_rmse
+s0-memorial-n3-l1,fused,6.393,35.593,6.0,2.980232e-07,1.035776e-08,7.245,11.864,6.0,2.980232e-07,1.035776e-08
+s0-memorial-n3-l5,fused,9.009,56.992,47.0,2.980232e-07,1.068120e-08,9.211,20.866,32.0,2.980232e-07,1.068120e-08
+s0-memorial-n9-l1,fused,16.446,98.870,6.0,1.788139e-07,2.339737e-08,19.282,11.864,6.0,1.788139e-07,2.339737e-08
+s0-memorial-n9-l5,fused,21.069,138.684,71.0,3.576279e-07,2.133411e-08,23.188,20.866,32.0,3.576279e-07,2.133411e-08
+s0-memorial-n14-l1,fused,24.921,151.601,6.0,2.384186e-07,2.955123e-08,29.448,11.864,6.0,2.384186e-07,2.955123e-08
+s0-memorial-n14-l5,fused,31.275,206.760,91.0,2.980232e-07,2.372203e-08,35.031,20.866,32.0,2.980232e-07,2.372203e-08

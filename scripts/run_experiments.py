@@ -28,6 +28,10 @@ CUDA_WALL = 'Fuse incl. transfers (wall)'
 GAUSSIAN = 'Gaussian pyramids (events)'
 LAPLACIAN = 'Laplacian pyramids (events)'
 NEIGHBORHOOD_ENV = 'FUSION_CUDA_NEIGHBORHOOD'
+EXECUTION_ENV = 'FUSION_CUDA_EXECUTION'
+MEMORY_BUDGET_ENV = 'FUSION_CUDA_MEMORY_BUDGET_MIB'
+BATCH_SIZE_ENV = 'FUSION_CUDA_BATCH_SIZE'
+EXECUTION_PLAN = re.compile(r'^CUDA execution: trial=\d+ mode=(\w+) batch_size=(\d+) estimated_peak_bytes=(\d+)$')
 NEIGHBORHOOD_VARIANTS = ('baseline', 'tiled', 'fused', 'tiled-fused')
 CUDA_ERROR = 'Uninstrumented CUDA vs CPU'
 
@@ -76,6 +80,82 @@ def capture(command, env=None):
     return result.stdout
 
 
+def benchmark_metrics(text, trials, required_timings, case):
+    timings = {}
+    memory = []
+    error = None
+    for line in text.splitlines():
+        if match := TIMING.match(line):
+            timings[match[1]] = match[2]
+        if match := DEVICE_MEMORY.match(line):
+            memory.append((int(match[2]), int(match[4])))
+        if (match := ERROR.match(line)) and match[1] == CUDA_ERROR:
+            error = (match[2], match[3])
+    if any(metric not in timings for metric in required_timings) or len(memory) != trials or error is None:
+        raise RuntimeError(f'Missing CUDA benchmark metrics for {case}')
+    return timings, memory, error
+
+
+def summarize_memory(samples):
+    return (statistics.median(allocations for _, allocations in samples),
+            f'{max(peak for peak, _ in samples) / 2**20:.3f}')
+
+
+def compare_execution(args, scenes, build, output):
+    for directory, files in scenes:
+        if max(args.counts) > len(files):
+            raise RuntimeError(f'{directory} has {len(files)} exposures. Check --counts.')
+
+    if not args.skip_build:
+        configure_cuda_environment()
+        for command in build_commands(build, True):
+            capture(command)
+
+    rows = []
+    variant = os.environ.get(NEIGHBORHOOD_ENV) or 'baseline'
+    env = {**os.environ, NEIGHBORHOOD_ENV: variant}
+    env.pop(MEMORY_BUDGET_ENV, None)
+    env.pop(BATCH_SIZE_ENV, None)
+    modes = ('resident', 'incremental', 'auto') if args.memory_budget_mib else ('resident', 'incremental')
+    for index, (directory, files) in enumerate(scenes):
+        for count in sorted(set(args.counts)):
+            selected = select_exposures(files, count)
+            for levels in sorted(set(args.levels)):
+                case = f's{index}-{directory.name}-n{count}-l{levels}'
+                command = [build / 'cuda_benchmark', '--levels', levels,
+                           '--warmups', args.warmups, '--trials', args.trials, '--', *selected]
+                measurements = []
+                for mode in modes:
+                    trial_env = {**env, EXECUTION_ENV: mode}
+                    if mode == 'auto':
+                        trial_env[MEMORY_BUDGET_ENV] = str(args.memory_budget_mib)
+                    text = capture(command, env=trial_env)
+                    timings, memory, error = benchmark_metrics(text, args.trials, (CUDA_WALL,),
+                                                               f'{case} ({mode})')
+                    allocations, peak = summarize_memory(memory)
+                    measurements.extend([timings[CUDA_WALL], peak, allocations, *error])
+                    if mode == 'auto':
+                        plans = [match.groups() for line in text.splitlines()
+                                 if (match := EXECUTION_PLAN.match(line))]
+                        if len(plans) != args.trials or len(set(plans)) != 1:
+                            raise RuntimeError(f'Missing or inconsistent automatic CUDA plan for {case}')
+                        selected_mode, batch, estimate = plans[0]
+                        measurements.extend([args.memory_budget_mib, selected_mode, batch,
+                                             f'{int(estimate) / 2**20:.3f}'])
+                rows.append([case, variant, *measurements])
+
+    with output.open('x', newline='') as stream:
+        writer = csv.writer(stream)
+        fields = ('cuda_wall_ms', 'peak_mib', 'allocations', 'max_abs', 'rmse')
+        header = ['case', 'neighborhood', *(f'{mode}_{field}' for mode in modes for field in fields)]
+        if args.memory_budget_mib:
+            header.extend(['budget_mib', 'auto_selected_mode', 'auto_batch_size', 'auto_estimated_peak_mib'])
+        writer.writerow(header)
+        writer.writerows(rows)
+    print(f'Saved {output}')
+    return 0
+
+
 def compare_baseline(args, scenes, build, output):
     manifest = json.loads((args.baseline / 'manifest.json').read_text())
     for field in ('warmups', 'trials'):
@@ -117,10 +197,6 @@ def compare_baseline(args, scenes, build, output):
         for command in build_commands(build, True):
             capture(command)
 
-    def summarize_memory(samples):
-        return (statistics.median(allocations for _, allocations in samples),
-                f'{max(peak for peak, _ in samples) / 2**20:.3f}')
-
     variants = (NEIGHBORHOOD_VARIANTS if args.compare_neighborhood else
                 (os.environ.get(NEIGHBORHOOD_ENV) or 'baseline',))
     rows = []
@@ -130,19 +206,8 @@ def compare_baseline(args, scenes, build, output):
             command = [build / 'cuda_benchmark', '--levels', levels,
                        '--warmups', args.warmups, '--trials', args.trials, '--', *selected]
             text = capture(command, env={**os.environ, NEIGHBORHOOD_ENV: variant})
-            current_times = {}
-            current_memory = []
-            current_error = None
-            for line in text.splitlines():
-                if match := TIMING.match(line):
-                    current_times[match[1]] = match[2]
-                if match := DEVICE_MEMORY.match(line):
-                    current_memory.append((int(match[2]), int(match[4])))
-                if (match := ERROR.match(line)) and match[1] == CUDA_ERROR:
-                    current_error = (match[2], match[3])
-            if (any(metric not in current_times for metric in required_timings) or
-                    len(current_memory) != args.trials or current_error is None):
-                raise RuntimeError(f'Missing CUDA benchmark metrics for {case} ({variant})')
+            current_times, current_memory, current_error = benchmark_metrics(
+                text, args.trials, required_timings, f'{case} ({variant})')
             old_wall = timings[case, CUDA_WALL]
             new_wall = current_times[CUDA_WALL]
             if args.compare_neighborhood and variant == 'baseline':
@@ -173,14 +238,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset', action='append', type=Path,
                         help='repeat for each scene directory; default: data/memorial')
-    parser.add_argument('--counts', nargs='+', type=positive, default=[1, 3, 5, 9, 15])
+    parser.add_argument('--counts', nargs='+', type=positive)
     parser.add_argument('--levels', nargs='+', type=positive, default=[1, 2, 3, 4, 5])
     parser.add_argument('--backend', choices=['cpu', 'cuda', 'both'], default='both')
     parser.add_argument('--build-dir', type=Path, help='build directory (comparison defaults to a temporary build)')
-    parser.add_argument('--output', type=Path, help='new results directory, or new CSV with --baseline')
+    parser.add_argument('--output', type=Path, help='new results directory, or new CSV in a comparison mode')
     parser.add_argument('--baseline', type=Path, help='compare against a saved experiment directory and write only a CSV')
     parser.add_argument('--compare-neighborhood', action='store_true',
                         help='run baseline, tiled, fused, and tiled-fused in one session (requires --baseline)')
+    parser.add_argument('--compare-execution', action='store_true',
+                        help='compare resident and incremental CUDA in one session and write only a CSV')
+    parser.add_argument('--memory-budget-mib', type=positive,
+                        help='also benchmark automatic CUDA selection at this budget with --compare-execution')
     parser.add_argument('--trials', type=positive, default=10)
     parser.add_argument('--warmups', type=int, default=2)
     parser.add_argument('--skip-build', action='store_true', help='use an existing compatible Release build')
@@ -197,6 +266,12 @@ def main():
     parser.add_argument('--keep-raw', action='store_true', help='retain intermediate logs/debug artifacts')
     parser.add_argument('--save-images', action='store_true', help='save a fused PNG per case/backend')
     args = parser.parse_args()
+    if args.counts is None:
+        args.counts = [1, 3, 5, 9] if args.compare_execution else [1, 3, 5, 9, 15]
+    if args.memory_budget_mib and not args.compare_execution:
+        parser.error('--memory-budget-mib requires --compare-execution')
+    if args.compare_execution and (args.baseline or args.compare_neighborhood):
+        parser.error('--compare-execution runs its own resident reference')
     if args.compare_neighborhood and not args.baseline:
         parser.error('--compare-neighborhood requires --baseline')
     if args.warmups < 0:
@@ -217,19 +292,20 @@ def main():
         if not files:
             parser.error(f'no PNG/PPM images: {directory}')
         scenes.append((directory, files))
-    if args.baseline:
+    if args.baseline or args.compare_execution:
         if args.backend == 'cpu' or args.save_images or args.keep_raw:
-            parser.error('--baseline requires CUDA and is incompatible with --save-images and --keep-raw')
+            parser.error('comparison modes require CUDA and are incompatible with --save-images and --keep-raw')
         if args.skip_build and args.build_dir is None:
-            parser.error('--baseline --skip-build requires --build-dir')
+            parser.error('comparison with --skip-build requires --build-dir')
         if args.output is None:
-            parser.error('--baseline requires --output pointing to a new CSV file')
+            parser.error('comparison requires --output pointing to a new CSV file')
         output = args.output.resolve()
         if output.exists() or not output.parent.is_dir():
             parser.error('--output must be a new file in an existing directory')
         with TemporaryDirectory(prefix='fusion-compare-') as temporary:
             build = args.build_dir.resolve() if args.build_dir else Path(temporary) / 'build'
-            return compare_baseline(args, scenes, build, output)
+            compare = compare_execution if args.compare_execution else compare_baseline
+            return compare(args, scenes, build, output)
     if args.backend != 'cpu' and not args.skip_build:
         configure_cuda_environment()
     profiling = args.profile != 'none'
