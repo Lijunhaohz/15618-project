@@ -1,0 +1,198 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\doublespacing
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+
+% Replace all bracketed prompts and remove instructions before submission.
+% Compile from this directory with: pdflatex final_report_template.tex
+\newcommand{\todo}[1]{\textit{[To complete: #1]}}
+\newcommand{\figureplaceholder}[1]{%
+  \fbox{\parbox[c][1.4in][c]{0.85\linewidth}{\centering #1}}}
+
+\title{CUDA-Accelerated Multi-Exposure Image Fusion}
+\author{Estella Xie \and Junhao Li}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+% At most one paragraph; state actual results and hardware, not aspirations.
+\todo{Summarize the problem, implementations, principal quantitative
+results, deliverables, competition demonstration if applicable, and machines
+used. Keep this section to one paragraph.}
+
+\section{Background}
+\subsection{Problem and Algorithm}
+\todo{Describe the inputs (including alignment assumptions), output, and
+purpose of exposure fusion. Explain quality weights, cross-exposure
+normalization, Gaussian and Laplacian pyramids, blending, and reconstruction.
+Cite the original algorithm~\cite{mertens2007}.}
+
+\begin{figure}[htbp]
+  \centering
+  \figureplaceholder{Replace with an input-to-output pipeline diagram.}
+  \caption{Exposure-fusion pipeline. \todo{Explain the data flow and
+  dependencies shown.}}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Data Structures and Computational Work}
+\todo{Describe image and weight arrays, per-exposure pyramids, intermediate
+buffers, and the blended pyramid. Explain the operations on each and identify
+the expensive stages. Give relevant work or storage scaling in terms of image
+dimensions, exposure count, and pyramid depth.}
+
+\subsection{Parallelism and Dependencies}
+\todo{Explain pixel-level and exposure-level parallelism, spatial locality in
+neighborhood filters, SIMD/warp suitability, and potential divergence.
+Discuss cross-exposure weight normalization and sequential dependencies
+between pyramid levels; explain how shrinking levels affect parallelism.}
+
+\section{Approach}
+\subsection{Implementation and Hardware}
+\todo{Describe the actual C++/CUDA implementations, libraries, tools, CPU
+and GPU models, and software versions. Identify existing code or libraries
+used and their sources; distinguish them from code written for the project.}
+
+\subsection{Mapping to Parallel Hardware}
+\todo{Explain how pixels, images, and pyramid levels map to CUDA threads,
+warps, blocks, and kernels. Describe global/shared-memory use, data transfers,
+launch ordering, synchronization, and any CPU parallelism. State the actual
+launch configurations where relevant.}
+
+\begin{figure}[htbp]
+  \centering
+  \figureplaceholder{Replace with a CPU/GPU mapping or memory-lifetime diagram.}
+  \caption{Implementation and hardware mapping. \todo{Explain the
+  components and their dependencies.}}
+  \label{fig:mapping}
+\end{figure}
+
+\subsection{Execution Strategies}
+\todo{Describe the resident and two-pass incremental/batched strategies,
+including the global weight-sum dependency, recomputation, transfers, buffer
+reuse, optional input caching, and memory-aware planning as actually
+implemented. Explain how the parallel algorithm differs from the serial
+reference and the resulting memory--runtime trade-offs.}
+
+\subsection{Optimization Process}
+\todo{Trace the initial implementation, measurements or profiles that exposed
+bottlenecks, each change, and its outcome. Discuss buffer reuse, neighborhood
+tiling, kernel fusion, and synchronization as applicable. Include approaches
+that did not help, how they were diagnosed, and whether the cause is measured
+or hypothetical. Refer to the relevant results in Section~\ref{sec:results}.}
+
+\section{Results}
+\label{sec:results}
+\subsection{Experimental Setup and Methodology}
+\todo{Specify machines and software, datasets and provenance, image
+dimensions, exposure counts, pyramid depths, input selection, execution
+options, warmups, trials, summary statistics, and measurement tools. Define
+whether timing includes transfers, allocation, synchronization, and image
+I/O. State how GPU memory is measured and what it excludes. Provide enough
+detail to reproduce every comparison.}
+
+\todo{Define each baseline precisely, including whether the CPU reference is
+single-threaded and which CUDA optimizations are enabled. Explain correctness
+checks, tolerances, and how maximum absolute error and RMSE are calculated.}
+
+For a fixed workload, speedup is defined as
+\begin{equation}
+  \text{speedup} =
+  \frac{\text{baseline execution time}}{\text{comparison execution time}}.
+\end{equation}
+\todo{Adjust this definition if another performance metric is used; label all
+timing and memory units consistently.}
+
+\subsection{Correctness and Output Quality}
+\todo{Report numerical comparisons against the CPU reference and describe
+test inputs, boundary cases, and tolerances. Include representative input and
+output images if useful; visual quality and numerical correctness are
+separate claims.}
+
+\subsection{Performance and Scaling}
+\todo{Compare the CPU reference, CUDA baseline, and optimized variants on
+matching workloads. Report execution time and/or speedup for different image
+sizes, exposure counts, and pyramid depths where measured. Explain trends,
+variability, and any missing experiments.}
+
+\begin{figure}[htbp]
+  \centering
+  \figureplaceholder{Replace with a measured runtime or speedup graph.}
+  \caption{Performance across workloads. \todo{Specify the baseline,
+  configurations, units, and summary statistic.}}
+  \label{fig:performance}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Example comparison layout. \todo{Replace with measured values and
+  fully specify configurations and workload.}}
+  \label{tab:performance}
+  \begin{tabular}{lrrr}
+    \toprule
+    Configuration & Time (ms) & Speedup & Peak buffers (MiB) \\
+    \midrule
+    \todo{Baseline} & -- & -- & -- \\
+    \todo{Variant}  & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Optimization Ablations and Memory Trade-offs}
+\todo{Present controlled comparisons of individual and combined
+optimizations, including unsuccessful attempts. Compare resident,
+incremental, batched, and cached execution where measured; report peak
+memory, time, correctness, and planner decisions. Do not mix measurements
+from different runs without identifying the distinction.}
+
+\begin{figure}[htbp]
+  \centering
+  \figureplaceholder{Replace with a measured memory--runtime trade-off graph.}
+  \caption{Execution-strategy trade-offs. \todo{Specify workload, memory
+  metric, configurations, and measurement method.}}
+  \label{fig:tradeoff}
+\end{figure}
+
+\subsection{Bottlenecks and Deeper Analysis}
+\todo{Break down execution into measured stages and report times and
+percentages where meaningful. Explain the timing boundaries and avoid summing
+overlapping intervals or treating synchronization API time as pure CPU
+overhead. Use profiling data to assess transfers, memory traffic,
+synchronization, launch overhead, occupancy, divergence, and limited
+parallelism where available; explicitly label speculation. Discuss remaining
+bottlenecks and whether the GPU was a sound target compared with the CPU.}
+
+\subsection{Goals, Limitations, and Future Work}
+\todo{Compare delivered functionality and measurements with the original
+goals. Identify unachieved goals, limitations of the tested workloads and
+hardware, and concrete opportunities for improvement.}
+
+\begin{thebibliography}{9}
+\bibitem{mertens2007}
+Tom Mertens, Jan Kautz, and Frank Van Reeth.
+``Exposure Fusion.''
+\textit{Pacific Graphics}, 2007.
+\url{https://www.tommertens.com/old-academic/papers/exposure_fusion_reduced.pdf}
+
+% Add dataset, library, tool, and other relevant references here.
+\end{thebibliography}
+
+\section*{Work by Each Student and Distribution of Credit}
+% If preferred, include this section only in the Gradescope submission.
+\begin{itemize}
+  \item \textbf{Estella Xie:} \todo{List actual contributions.}
+  \item \textbf{Junhao Li:} \todo{List actual contributions.}
+\end{itemize}
+\todo{State the agreed percentage of total credit for each student; the
+percentages should sum to 100\%.}
+
+\end{document}
