@@ -94,6 +94,24 @@ storage grows with the batch size $B$ rather than the total number of exposures
 $N$. The weight sum and blended pyramid still require fixed GPU storage, and
 images are uploaded and weights calculated twice.
 
+### Optional input cache
+
+The two-pass approach normally uploads each exposure once per pass. The
+optional input cache keeps the uploaded images on the GPU after the first pass,
+so the second pass can reuse them. Weights are still recomputed and normalized
+using the complete weight sum.
+
+This trades GPU memory for fewer transfers: cached image storage grows with
+the total number of exposures rather than the batch size. Set
+`FUSION_CUDA_CACHE_INPUTS=on` to enable it; the default is `off`. The
+memory-aware planner includes cached images in its estimate and reports an
+error if the requested configuration does not fit the budget.
+
+In a 14-exposure Memorial experiment, caching reduced incremental wall time
+from 34.713 ms to 28.772 ms, while peak GPU buffers increased from 20.866 MiB
+to 72.278 MiB. The paired median improvement was 17.19%; results may differ
+for other scenes and devices. 
+
 ### Experimental results
 
 The following results use the Memorial scene at 5 pyramid levels with the fused neighborhood variant. 
@@ -225,6 +243,3 @@ of eight rounds, with paired changes ranging from -0.54% to 16.48%.
 Incremental remained slower than resident on these inputs despite the
 improvement.
 
-Source data and detailed methodology: [synchronization analysis](../results/synchronization-result/analysis.md),
-[raw samples](../results/synchronization-result/ablation/), and
-[reproduction instructions](experiments.md#synchronization-ablation).

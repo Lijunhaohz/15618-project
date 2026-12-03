@@ -123,7 +123,8 @@ def main():
                     command = [str(executable), '--levels', str(args.levels), '--warmups',
                                str(args.warmups), '--trials', str(args.trials), '--', *map(str, selected)]
                     env = os.environ.copy()
-                    for key in ('FUSION_CUDA_MEMORY_BUDGET_MIB', 'FUSION_CUDA_BATCH_SIZE'):
+                    for key in ('FUSION_CUDA_MEMORY_BUDGET_MIB', 'FUSION_CUDA_BATCH_SIZE',
+                                'FUSION_CUDA_CACHE_INPUTS'):
                         env.pop(key, None)
                     env.update(FUSION_CUDA_SYNC=sync, FUSION_CUDA_EXECUTION=execution,
                                FUSION_CUDA_NEIGHBORHOOD=neighborhood)

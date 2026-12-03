@@ -1,0 +1,199 @@
+Saved fused image to /tmp/fusion-input-cache-bztdovbc/fused.png
+Generating '/tmp/nsys-report-6f95.qdstrm'
+
+[1/7] [0%                          ] incremental-1-cache-off.nsys-rep
+[1/7] [0%                          ] incremental-1-cache-off.nsys-rep
+[1/7] [14%                         ] incremental-1-cache-off.nsys-rep
+[1/7] [====28%                     ] incremental-1-cache-off.nsys-rep
+[1/7] [======================92%   ] incremental-1-cache-off.nsys-rep
+[1/7] [========================100%] incremental-1-cache-off.nsys-rep
+
+[2/7] [0%                          ] incremental-1-cache-off.sqlite
+[2/7] [1%                          ] incremental-1-cache-off.sqlite
+[2/7] [2%                          ] incremental-1-cache-off.sqlite
+[2/7] [3%                          ] incremental-1-cache-off.sqlite
+[2/7] [4%                          ] incremental-1-cache-off.sqlite
+[2/7] [5%                          ] incremental-1-cache-off.sqlite
+[2/7] [6%                          ] incremental-1-cache-off.sqlite
+[2/7] [7%                          ] incremental-1-cache-off.sqlite
+[2/7] [8%                          ] incremental-1-cache-off.sqlite
+[2/7] [9%                          ] incremental-1-cache-off.sqlite
+[2/7] [10%                         ] incremental-1-cache-off.sqlite
+[2/7] [11%                         ] incremental-1-cache-off.sqlite
+[2/7] [12%                         ] incremental-1-cache-off.sqlite
+[2/7] [13%                         ] incremental-1-cache-off.sqlite
+[2/7] [14%                         ] incremental-1-cache-off.sqlite
+[2/7] [=15%                        ] incremental-1-cache-off.sqlite
+[2/7] [=16%                        ] incremental-1-cache-off.sqlite
+[2/7] [=17%                        ] incremental-1-cache-off.sqlite
+[2/7] [==18%                       ] incremental-1-cache-off.sqlite
+[2/7] [==19%                       ] incremental-1-cache-off.sqlite
+[2/7] [==20%                       ] incremental-1-cache-off.sqlite
+[2/7] [==21%                       ] incremental-1-cache-off.sqlite
+[2/7] [===22%                      ] incremental-1-cache-off.sqlite
+[2/7] [===23%                      ] incremental-1-cache-off.sqlite
+[2/7] [===24%                      ] incremental-1-cache-off.sqlite
+[2/7] [====25%                     ] incremental-1-cache-off.sqlite
+[2/7] [====26%                     ] incremental-1-cache-off.sqlite
+[2/7] [====27%                     ] incremental-1-cache-off.sqlite
+[2/7] [====28%                     ] incremental-1-cache-off.sqlite
+[2/7] [=====29%                    ] incremental-1-cache-off.sqlite
+[2/7] [=====30%                    ] incremental-1-cache-off.sqlite
+[2/7] [=====31%                    ] incremental-1-cache-off.sqlite
+[2/7] [=====32%                    ] incremental-1-cache-off.sqlite
+[2/7] [======33%                   ] incremental-1-cache-off.sqlite
+[2/7] [======34%                   ] incremental-1-cache-off.sqlite
+[2/7] [======35%                   ] incremental-1-cache-off.sqlite
+[2/7] [=======36%                  ] incremental-1-cache-off.sqlite
+[2/7] [=======37%                  ] incremental-1-cache-off.sqlite
+[2/7] [=======38%                  ] incremental-1-cache-off.sqlite
+[2/7] [=======39%                  ] incremental-1-cache-off.sqlite
+[2/7] [========40%                 ] incremental-1-cache-off.sqlite
+[2/7] [========41%                 ] incremental-1-cache-off.sqlite
+[2/7] [========42%                 ] incremental-1-cache-off.sqlite
+[2/7] [=========43%                ] incremental-1-cache-off.sqlite
+[2/7] [=========44%                ] incremental-1-cache-off.sqlite
+[2/7] [=========45%                ] incremental-1-cache-off.sqlite
+[2/7] [=========46%                ] incremental-1-cache-off.sqlite
+[2/7] [==========47%               ] incremental-1-cache-off.sqlite
+[2/7] [==========48%               ] incremental-1-cache-off.sqlite
+[2/7] [==========49%               ] incremental-1-cache-off.sqlite
+[2/7] [===========50%              ] incremental-1-cache-off.sqlite
+[2/7] [===========51%              ] incremental-1-cache-off.sqlite
+[2/7] [===========52%              ] incremental-1-cache-off.sqlite
+[2/7] [===========53%              ] incremental-1-cache-off.sqlite
+[2/7] [============54%             ] incremental-1-cache-off.sqlite
+[2/7] [============55%             ] incremental-1-cache-off.sqlite
+[2/7] [============56%             ] incremental-1-cache-off.sqlite
+[2/7] [============57%             ] incremental-1-cache-off.sqlite
+[2/7] [=============58%            ] incremental-1-cache-off.sqlite
+[2/7] [=============59%            ] incremental-1-cache-off.sqlite
+[2/7] [=============60%            ] incremental-1-cache-off.sqlite
+[2/7] [==============61%           ] incremental-1-cache-off.sqlite
+[2/7] [==============62%           ] incremental-1-cache-off.sqlite
+[2/7] [==============63%           ] incremental-1-cache-off.sqlite
+[2/7] [==============64%           ] incremental-1-cache-off.sqlite
+[2/7] [===============65%          ] incremental-1-cache-off.sqlite
+[2/7] [===============66%          ] incremental-1-cache-off.sqlite
+[2/7] [===============67%          ] incremental-1-cache-off.sqlite
+[2/7] [================68%         ] incremental-1-cache-off.sqlite
+[2/7] [================69%         ] incremental-1-cache-off.sqlite
+[2/7] [================70%         ] incremental-1-cache-off.sqlite
+[2/7] [================71%         ] incremental-1-cache-off.sqlite
+[2/7] [=================72%        ] incremental-1-cache-off.sqlite
+[2/7] [=================73%        ] incremental-1-cache-off.sqlite
+[2/7] [=================74%        ] incremental-1-cache-off.sqlite
+[2/7] [==================75%       ] incremental-1-cache-off.sqlite
+[2/7] [==================76%       ] incremental-1-cache-off.sqlite
+[2/7] [==================77%       ] incremental-1-cache-off.sqlite
+[2/7] [==================78%       ] incremental-1-cache-off.sqlite
+[2/7] [===================79%      ] incremental-1-cache-off.sqlite
+[2/7] [===================80%      ] incremental-1-cache-off.sqlite
+[2/7] [===================81%      ] incremental-1-cache-off.sqlite
+[2/7] [===================82%      ] incremental-1-cache-off.sqlite
+[2/7] [====================83%     ] incremental-1-cache-off.sqlite
+[2/7] [====================84%     ] incremental-1-cache-off.sqlite
+[2/7] [====================85%     ] incremental-1-cache-off.sqlite
+[2/7] [=====================86%    ] incremental-1-cache-off.sqlite
+[2/7] [=====================87%    ] incremental-1-cache-off.sqlite
+[2/7] [=====================88%    ] incremental-1-cache-off.sqlite
+[2/7] [=====================89%    ] incremental-1-cache-off.sqlite
+[2/7] [======================90%   ] incremental-1-cache-off.sqlite
+[2/7] [======================91%   ] incremental-1-cache-off.sqlite
+[2/7] [======================92%   ] incremental-1-cache-off.sqlite
+[2/7] [=======================93%  ] incremental-1-cache-off.sqlite
+[2/7] [=======================94%  ] incremental-1-cache-off.sqlite
+[2/7] [=======================95%  ] incremental-1-cache-off.sqlite
+[2/7] [=======================96%  ] incremental-1-cache-off.sqlite
+[2/7] [========================97% ] incremental-1-cache-off.sqlite
+[2/7] [========================98% ] incremental-1-cache-off.sqlite
+[2/7] [========================99% ] incremental-1-cache-off.sqlite
+[2/7] [========================100%] incremental-1-cache-off.sqlite
+[2/7] [========================100%] incremental-1-cache-off.sqlite
+[3/7] Executing 'osrtsum' stats report
+
+Operating System Runtime API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)       Med (ns)     Min (ns)   Max (ns)     StdDev (ns)            Name         
+ --------  ---------------  ---------  -------------  -------------  --------  -----------  -------------  ----------------------
+     57.9      396,077,234          2  198,038,617.0  198,038,617.0   884,823  395,192,411  278,817,569.3  sem_wait              
+     35.4      242,107,036         13   18,623,618.2    1,243,939.0     1,045  142,208,518   39,952,268.6  poll                  
+      5.9       40,480,744        559       72,416.4        9,990.0     1,220    8,140,949      539,669.4  ioctl                 
+      0.2        1,394,255         31       44,976.0        7,389.0     5,014      920,799      163,180.7  mmap64                
+      0.2        1,288,846        771        1,671.7        1,545.0     1,005       22,519        1,186.6  fread                 
+      0.1          895,291          2      447,645.5      447,645.5   344,578      550,713      145,759.5  fcntl                 
+      0.1          498,928         10       49,892.8       43,754.5    11,040      185,476       51,035.9  sem_timedwait         
+      0.1          404,318         87        4,647.3        4,478.0     1,548       21,536        3,073.1  fwrite                
+      0.1          386,254         62        6,229.9        3,538.0     1,310       26,235        5,572.8  fopen                 
+      0.0          213,562         49        4,358.4        3,784.0     2,046       11,069        1,637.4  open64                
+      0.0          172,988          5       34,597.6       33,696.0    26,803       43,870        6,753.4  pthread_create        
+      0.0          140,134         17        8,243.2        6,174.0     1,368       42,112        9,265.9  mmap                  
+      0.0           96,715          1       96,715.0       96,715.0    96,715       96,715            0.0  pthread_cond_wait     
+      0.0           94,179         35        2,690.8        1,890.0     1,022       36,902        5,981.8  fclose                
+      0.0           63,304          7        9,043.4        4,782.0     3,618       27,783        8,718.1  fgets                 
+      0.0           23,979          6        3,996.5        3,212.0     2,577        8,306        2,177.4  munmap                
+      0.0           15,554          5        3,110.8        2,780.0     1,978        4,862        1,088.3  open                  
+      0.0            9,654          6        1,609.0        1,495.5     1,084        2,527          577.5  read                  
+      0.0            9,568          1        9,568.0        9,568.0     9,568        9,568            0.0  connect               
+      0.0            9,227          3        3,075.7        3,830.0     1,265        4,132        1,575.3  pipe2                 
+      0.0            9,129          2        4,564.5        4,564.5     2,865        6,264        2,403.5  socket                
+      0.0            9,088          6        1,514.7        1,382.0     1,036        2,257          515.3  write                 
+      0.0            2,943          1        2,943.0        2,943.0     2,943        2,943            0.0  fflush                
+      0.0            2,724          1        2,724.0        2,724.0     2,724        2,724            0.0  fopen64               
+      0.0            1,969          1        1,969.0        1,969.0     1,969        1,969            0.0  pthread_cond_broadcast
+      0.0            1,224          1        1,224.0        1,224.0     1,224        1,224            0.0  bind                  
+
+[4/7] Executing 'cudaapisum' stats report
+
+CUDA API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls   Avg (ns)    Med (ns)   Min (ns)   Max (ns)   StdDev (ns)            Name         
+ --------  ---------------  ---------  -----------  ---------  --------  ----------  ------------  ----------------------
+     74.5       61,201,997         32  1,912,562.4    3,011.5     2,101  60,597,303  10,708,770.5  cudaMalloc            
+     13.7       11,220,107         35    320,574.5  371,807.0    11,936     579,889     143,023.4  cudaMemcpy            
+      8.9        7,326,897         29    252,651.6  130,419.0     1,349     405,931     144,471.9  cudaStreamSynchronize 
+      1.6        1,309,119        502      2,607.8    2,221.0     2,012      27,624       1,914.5  cudaLaunchKernel      
+      1.3        1,052,192         32     32,881.0    3,722.5     1,981     128,715      44,048.1  cudaFree              
+      0.1           46,267          7      6,609.6    3,237.0     2,967      20,033       6,214.9  cudaMemset            
+      0.0            1,053          1      1,053.0    1,053.0     1,053       1,053           0.0  cuModuleGetLoadingMode
+
+[5/7] Executing 'gpukernsum' stats report
+
+CUDA Kernel Statistics:
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)                                                  Name                                                
+ --------  ---------------  ---------  --------  --------  --------  --------  -----------  ----------------------------------------------------------------------------------------------------
+     27.9        1,696,323        224   7,572.9   4,288.0     3,296    29,344      6,676.0  fusion::<unnamed>::reduce_kernel(const float *, float *, unsigned long, unsigned long, unsigned lon…
+     21.3        1,294,436         56  23,114.9  13,168.0     4,704    61,537     22,839.7  void fusion::<unnamed>::expand_kernel<(bool)1>(const float *, float *, unsigned long, unsigned long…
+     14.5          882,753         64  13,793.0   8,944.0     3,648    50,912     12,237.7  void fusion::<unnamed>::expand_kernel<(bool)0>(const float *, float *, unsigned long, unsigned long…
+     13.3          806,625         70  11,523.2   5,072.0     2,944    36,705     12,791.3  fusion::<unnamed>::accumulate_blend_kernel(const float *, const float *, float *, unsigned long, un…
+     10.3          627,329         28  22,404.6  22,416.5    21,440    23,072        379.4  fusion::<unnamed>::weight_kernel(const float *, const float *, float *, unsigned long, unsigned lon…
+      7.0          426,176         28  15,220.6  15,391.5    14,625    16,160        405.8  fusion::<unnamed>::grayscale_kernel(const float *, float *, unsigned long)                          
+      2.5          150,272         14  10,733.7  10,752.0    10,592    10,848         83.9  fusion::<unnamed>::normalize_batch_kernel(float *, const float *, unsigned long, unsigned long)     
+      2.5          149,282         14  10,663.0  10,672.5    10,176    10,880        169.8  fusion::<unnamed>::accumulate_weights_kernel(const float *, float *, unsigned long, unsigned long, …
+      0.9           52,768          4  13,192.0   5,824.0     3,136    37,984     16,668.7  fusion::<unnamed>::add_kernel(const float *, const float *, float *, unsigned long, int *)          
+
+[6/7] Executing 'gpumemtimesum' stats report
+
+CUDA Memory Operation Statistics (by time):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)      Operation     
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ------------------
+     95.6       10,605,011     28  378,750.4  377,264.5   369,281   414,305      8,335.0  [CUDA memcpy HtoD]
+      4.1          460,451      7   65,778.7    1,984.0       832   449,953    169,405.6  [CUDA memcpy DtoH]
+      0.3           30,848      7    4,406.9    3,136.0     1,216    13,024      3,908.3  [CUDA memset]     
+
+[7/7] Executing 'gpumemsizesum' stats report
+
+CUDA Memory Operation Statistics (by size):
+
+ Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)      Operation     
+ ----------  -----  --------  --------  --------  --------  -----------  ------------------
+    116.114     28     4.147     4.147     4.147     4.147        0.000  [CUDA memcpy HtoD]
+      6.908      7     0.987     0.260     0.000     4.147        1.496  [CUDA memset]     
+      4.147      7     0.592     0.000     0.000     4.147        1.567  [CUDA memcpy DtoH]
+
+Generated:
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/input-cache-20261203/incremental-1-cache-off.nsys-rep
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/input-cache-20261203/incremental-1-cache-off.sqlite
+

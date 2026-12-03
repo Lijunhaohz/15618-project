@@ -85,6 +85,30 @@ every exposure. The script neither downloads nor resizes images. All inputs in
 a case must be aligned and match dimensions. Exposure selections span sorted
 filenames; one-exposure tests use the middle file. Invalid depths fail explicitly.
 
+## Optional input caching for two-pass execution
+
+Incremental and batched execution normally upload each exposure in both passes.
+Set `FUSION_CUDA_CACHE_INPUTS=on` to retain the uploaded RGB images on the GPU
+between passes. The second pass still recomputes weights after the first pass
+has accumulated the complete weight sum. The default is `off`; unset and empty
+also mean `off`. Resident execution is unchanged.
+
+The planner includes cached image storage in the estimated peak. With a budget,
+it selects a fitting batch or reports an error if caching cannot fit; it does not
+silently disable the requested cache. Actual memory depends on image size and
+exposure count, and CUDA context and other processes are outside buffer accounting.
+Compare wall time and memory with caching `off` and `on` for the target workload
+before enabling it; input caching trades additional GPU memory for fewer uploads.
+
+```sh
+FUSION_CUDA_EXECUTION=incremental FUSION_CUDA_CACHE_INPUTS=on \
+  /tmp/fusion-build/cuda_benchmark --levels 5 --warmups 3 --trials 5 -- \
+  data/memorial/*.png
+```
+
+For the recorded 14-exposure comparison and Nsight traces, see
+[input cache results](../results/input-cache-20261203/analysis.md).
+
 ## Synchronization ablation
 
 The fusion call defaults to `FUSION_CUDA_SYNC=stage`: it checks launch errors

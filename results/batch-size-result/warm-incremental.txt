@@ -1,0 +1,233 @@
+CUDA execution: trial=0 mode=incremental batch_size=1 estimated_peak_bytes=21879372
+Device memory: trial=0 peak_bytes=21879372 allocated_bytes=35655120 allocations=32 live_bytes=0
+484x714, 14 exposures, 5 levels; 3 warmups, 1 trials
+Profiled CUDA vs CPU: max_abs=2.980232e-07 rmse=2.372203e-08
+Uninstrumented CUDA vs CPU: max_abs=2.980232e-07 rmse=2.372203e-08
+Profiled vs uninstrumented CUDA: max_abs=0.000000e+00 rmse=0.000000e+00
+Sample: Quality (events) trial=0 ms=1.276127934e+00
+Quality (events)         median=    1.276 ms  min=    1.276 ms  max=    1.276 ms
+Sample: Normalization (events) trial=0 ms=3.495040238e-01
+Normalization (events)   median=    0.350 ms  min=    0.350 ms  max=    0.350 ms
+Sample: Gaussian pyramids (events) trial=0 ms=1.603967905e+00
+Gaussian pyramids (events) median=    1.604 ms  min=    1.604 ms  max=    1.604 ms
+Sample: Laplacian pyramids (events) trial=0 ms=1.941663742e+00
+Laplacian pyramids (events) median=    1.942 ms  min=    1.942 ms  max=    1.942 ms
+Sample: Blend (events) trial=0 ms=9.586558342e-01
+Blend (events)           median=    0.959 ms  min=    0.959 ms  max=    0.959 ms
+Sample: Reconstruction (events) trial=0 ms=5.597440004e-01
+Reconstruction (events)  median=    0.560 ms  min=    0.560 ms  max=    0.560 ms
+Sample: Pipeline (events) trial=0 ms=2.102659225e+01
+Pipeline (events)        median=   21.027 ms  min=   21.027 ms  max=   21.027 ms
+Sample: Fuse incl. transfers (wall) trial=0 ms=3.460508600e+01
+Fuse incl. transfers (wall) median=   34.605 ms  min=   34.605 ms  max=   34.605 ms
+Generating '/tmp/nsys-report-49a4.qdstrm'
+
+[1/7] [0%                          ] warm-incremental.nsys-rep
+[1/7] [0%                          ] warm-incremental.nsys-rep
+[1/7] [1%                          ] warm-incremental.nsys-rep
+[1/7] [0%                          ] warm-incremental.nsys-rep
+[1/7] [9%                          ] warm-incremental.nsys-rep
+[1/7] [==19%                       ] warm-incremental.nsys-rep
+[1/7] [10%                         ] warm-incremental.nsys-rep
+[1/7] [7%                          ] warm-incremental.nsys-rep
+[1/7] [6%                          ] warm-incremental.nsys-rep
+[1/7] [=====31%                    ] warm-incremental.nsys-rep
+[1/7] [============54%             ] warm-incremental.nsys-rep
+[1/7] [==================77%       ] warm-incremental.nsys-rep
+[1/7] [====================84%     ] warm-incremental.nsys-rep
+[1/7] [========================100%] warm-incremental.nsys-rep
+[1/7] [========================100%] warm-incremental.nsys-rep
+
+[2/7] [0%                          ] warm-incremental.sqlite
+[2/7] [1%                          ] warm-incremental.sqlite
+[2/7] [2%                          ] warm-incremental.sqlite
+[2/7] [3%                          ] warm-incremental.sqlite
+[2/7] [4%                          ] warm-incremental.sqlite
+[2/7] [5%                          ] warm-incremental.sqlite
+[2/7] [6%                          ] warm-incremental.sqlite
+[2/7] [7%                          ] warm-incremental.sqlite
+[2/7] [8%                          ] warm-incremental.sqlite
+[2/7] [9%                          ] warm-incremental.sqlite
+[2/7] [10%                         ] warm-incremental.sqlite
+[2/7] [11%                         ] warm-incremental.sqlite
+[2/7] [12%                         ] warm-incremental.sqlite
+[2/7] [13%                         ] warm-incremental.sqlite
+[2/7] [14%                         ] warm-incremental.sqlite
+[2/7] [=15%                        ] warm-incremental.sqlite
+[2/7] [=16%                        ] warm-incremental.sqlite
+[2/7] [=17%                        ] warm-incremental.sqlite
+[2/7] [==18%                       ] warm-incremental.sqlite
+[2/7] [==19%                       ] warm-incremental.sqlite
+[2/7] [==20%                       ] warm-incremental.sqlite
+[2/7] [==21%                       ] warm-incremental.sqlite
+[2/7] [===22%                      ] warm-incremental.sqlite
+[2/7] [===23%                      ] warm-incremental.sqlite
+[2/7] [===24%                      ] warm-incremental.sqlite
+[2/7] [====25%                     ] warm-incremental.sqlite
+[2/7] [====26%                     ] warm-incremental.sqlite
+[2/7] [====27%                     ] warm-incremental.sqlite
+[2/7] [====28%                     ] warm-incremental.sqlite
+[2/7] [=====29%                    ] warm-incremental.sqlite
+[2/7] [=====30%                    ] warm-incremental.sqlite
+[2/7] [=====31%                    ] warm-incremental.sqlite
+[2/7] [=====32%                    ] warm-incremental.sqlite
+[2/7] [======33%                   ] warm-incremental.sqlite
+[2/7] [======34%                   ] warm-incremental.sqlite
+[2/7] [======35%                   ] warm-incremental.sqlite
+[2/7] [=======36%                  ] warm-incremental.sqlite
+[2/7] [=======37%                  ] warm-incremental.sqlite
+[2/7] [=======38%                  ] warm-incremental.sqlite
+[2/7] [=======39%                  ] warm-incremental.sqlite
+[2/7] [========40%                 ] warm-incremental.sqlite
+[2/7] [========41%                 ] warm-incremental.sqlite
+[2/7] [========42%                 ] warm-incremental.sqlite
+[2/7] [=========43%                ] warm-incremental.sqlite
+[2/7] [=========44%                ] warm-incremental.sqlite
+[2/7] [=========45%                ] warm-incremental.sqlite
+[2/7] [=========46%                ] warm-incremental.sqlite
+[2/7] [==========47%               ] warm-incremental.sqlite
+[2/7] [==========48%               ] warm-incremental.sqlite
+[2/7] [==========49%               ] warm-incremental.sqlite
+[2/7] [===========50%              ] warm-incremental.sqlite
+[2/7] [===========51%              ] warm-incremental.sqlite
+[2/7] [===========52%              ] warm-incremental.sqlite
+[2/7] [===========53%              ] warm-incremental.sqlite
+[2/7] [============54%             ] warm-incremental.sqlite
+[2/7] [============55%             ] warm-incremental.sqlite
+[2/7] [============56%             ] warm-incremental.sqlite
+[2/7] [============57%             ] warm-incremental.sqlite
+[2/7] [=============58%            ] warm-incremental.sqlite
+[2/7] [=============59%            ] warm-incremental.sqlite
+[2/7] [=============60%            ] warm-incremental.sqlite
+[2/7] [==============61%           ] warm-incremental.sqlite
+[2/7] [==============62%           ] warm-incremental.sqlite
+[2/7] [==============63%           ] warm-incremental.sqlite
+[2/7] [==============64%           ] warm-incremental.sqlite
+[2/7] [===============65%          ] warm-incremental.sqlite
+[2/7] [===============66%          ] warm-incremental.sqlite
+[2/7] [===============67%          ] warm-incremental.sqlite
+[2/7] [================68%         ] warm-incremental.sqlite
+[2/7] [================69%         ] warm-incremental.sqlite
+[2/7] [================70%         ] warm-incremental.sqlite
+[2/7] [================71%         ] warm-incremental.sqlite
+[2/7] [=================72%        ] warm-incremental.sqlite
+[2/7] [=================73%        ] warm-incremental.sqlite
+[2/7] [=================74%        ] warm-incremental.sqlite
+[2/7] [==================75%       ] warm-incremental.sqlite
+[2/7] [==================76%       ] warm-incremental.sqlite
+[2/7] [==================77%       ] warm-incremental.sqlite
+[2/7] [==================78%       ] warm-incremental.sqlite
+[2/7] [===================79%      ] warm-incremental.sqlite
+[2/7] [===================80%      ] warm-incremental.sqlite
+[2/7] [===================81%      ] warm-incremental.sqlite
+[2/7] [===================82%      ] warm-incremental.sqlite
+[2/7] [====================83%     ] warm-incremental.sqlite
+[2/7] [====================84%     ] warm-incremental.sqlite
+[2/7] [====================85%     ] warm-incremental.sqlite
+[2/7] [=====================86%    ] warm-incremental.sqlite
+[2/7] [=====================87%    ] warm-incremental.sqlite
+[2/7] [=====================88%    ] warm-incremental.sqlite
+[2/7] [=====================89%    ] warm-incremental.sqlite
+[2/7] [======================90%   ] warm-incremental.sqlite
+[2/7] [======================91%   ] warm-incremental.sqlite
+[2/7] [======================92%   ] warm-incremental.sqlite
+[2/7] [=======================93%  ] warm-incremental.sqlite
+[2/7] [=======================94%  ] warm-incremental.sqlite
+[2/7] [=======================95%  ] warm-incremental.sqlite
+[2/7] [=======================96%  ] warm-incremental.sqlite
+[2/7] [========================97% ] warm-incremental.sqlite
+[2/7] [========================98% ] warm-incremental.sqlite
+[2/7] [========================99% ] warm-incremental.sqlite
+[2/7] [========================100%] warm-incremental.sqlite
+[2/7] [========================100%] warm-incremental.sqlite
+[3/7] Executing 'osrtsum' stats report
+
+Operating System Runtime API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)       Med (ns)     Min (ns)    Max (ns)     StdDev (ns)            Name         
+ --------  ---------------  ---------  -------------  -------------  ---------  -----------  -------------  ----------------------
+     63.6      884,846,447          2  442,423,223.5  442,423,223.5  4,116,556  880,729,891  619,859,233.7  sem_wait              
+     31.7      440,947,203         14   31,496,228.8    8,313,368.5     58,049  140,563,835   47,043,221.5  poll                  
+      4.3       59,235,833        944       62,749.8       12,340.5      1,080   16,288,762      643,156.4  ioctl                 
+      0.1        1,411,295         31       45,525.6        7,645.0      4,979      943,282      167,178.6  mmap64                
+      0.1        1,289,999        771        1,673.2        1,531.0      1,074       23,672        1,201.9  fread                 
+      0.1          769,611          2      384,805.5      384,805.5    315,905      453,706       97,440.0  fcntl                 
+      0.1          759,603         10       75,960.3       50,854.0     41,692      289,398       75,661.2  sem_timedwait         
+      0.0          471,426         61        7,728.3        3,759.0      1,259       48,109        8,240.9  fopen                 
+      0.0          214,748         49        4,382.6        3,791.0      2,212       12,211        1,611.5  open64                
+      0.0          198,662          5       39,732.4       40,353.0     29,421       50,740        7,705.2  pthread_create        
+      0.0          169,888         17        9,993.4        6,100.0      1,433       44,665       11,595.4  mmap                  
+      0.0          126,947         35        3,627.1        1,829.0      1,002       70,047       11,571.9  fclose                
+      0.0          121,806          1      121,806.0      121,806.0    121,806      121,806            0.0  pthread_cond_wait     
+      0.0           59,522          6        9,920.3        6,523.5      3,856       27,567        9,116.9  fgets                 
+      0.0           19,779          5        3,955.8        3,920.0      2,408        5,412        1,418.2  munmap                
+      0.0           16,839          6        2,806.5        2,556.0      1,074        5,123        1,355.1  open                  
+      0.0           13,694          8        1,711.8        1,619.5      1,121        2,808          583.2  write                 
+      0.0            9,804          3        3,268.0        4,048.0      1,012        4,744        1,984.5  pipe2                 
+      0.0            9,379          2        4,689.5        4,689.5      2,645        6,734        2,891.4  socket                
+      0.0            9,202          6        1,533.7        1,458.0      1,181        2,233          413.3  read                  
+      0.0            7,862          1        7,862.0        7,862.0      7,862        7,862            0.0  connect               
+      0.0            6,643          2        3,321.5        3,321.5      1,824        4,819        2,117.8  fwrite                
+      0.0            4,991          1        4,991.0        4,991.0      4,991        4,991            0.0  fflush                
+      0.0            2,545          1        2,545.0        2,545.0      2,545        2,545            0.0  fopen64               
+      0.0            2,518          1        2,518.0        2,518.0      2,518        2,518            0.0  pthread_cond_broadcast
+      0.0            1,503          1        1,503.0        1,503.0      1,503        1,503            0.0  bind                  
+
+[4/7] Executing 'cudaapisum' stats report
+
+CUDA API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls  Avg (ns)   Med (ns)   Min (ns)   Max (ns)   StdDev (ns)           Name         
+ --------  ---------------  ---------  ---------  ---------  --------  ----------  -----------  ----------------------
+     36.4       86,927,999        280  310,457.1  363,495.0    10,465     579,387    137,264.6  cudaMemcpy            
+     29.6       70,606,707        256  275,807.4    3,104.5     1,774  65,492,431  4,092,095.5  cudaMalloc            
+     13.9       33,308,001        792   42,055.6   15,551.0     5,157     131,720     42,519.1  cudaEventSynchronize  
+     11.8       28,259,772        232  121,809.4    1,273.5       687     405,141    152,648.5  cudaStreamSynchronize 
+      4.1        9,700,945      4,016    2,415.6    2,220.5     1,900      75,167      1,455.6  cudaLaunchKernel      
+      3.3        7,909,930        256   30,898.2    3,500.5     1,968     131,413     41,082.5  cudaFree              
+      0.7        1,778,129      1,584    1,122.6    1,125.0       822       8,703        353.3  cudaEventRecord       
+      0.1          290,972         56    5,195.9    3,157.0     2,243      35,377      4,702.1  cudaMemset            
+      0.0           17,138         16    1,071.1      439.0       377       6,677      1,586.6  cudaEventCreate       
+      0.0            6,427         16      401.7      302.5       281         740        177.3  cudaEventDestroy      
+      0.0              878          1      878.0      878.0       878         878          0.0  cuModuleGetLoadingMode
+
+[5/7] Executing 'gpukernsum' stats report
+
+CUDA Kernel Statistics:
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)                                                  Name                                                
+ --------  ---------------  ---------  --------  --------  --------  --------  -----------  ----------------------------------------------------------------------------------------------------
+     27.3       12,710,289      1,792   7,092.8   4,384.0     2,368    28,544      6,113.1  fusion::<unnamed>::reduce_kernel(const float *, float *, unsigned long, unsigned long, unsigned lon…
+     21.1        9,813,799        448  21,905.8  11,775.5     3,360    61,631     21,576.1  void fusion::<unnamed>::expand_kernel<(bool)1>(const float *, float *, unsigned long, unsigned long…
+     14.1        6,558,757        512  12,810.1   8,080.0     3,040    51,135     11,204.6  void fusion::<unnamed>::expand_kernel<(bool)0>(const float *, float *, unsigned long, unsigned long…
+     13.6        6,340,389        560  11,322.1   4,736.0     2,048    47,136     12,823.3  fusion::<unnamed>::accumulate_blend_kernel(const float *, const float *, float *, unsigned long, un…
+     10.6        4,933,651        224  22,025.2  22,080.0    20,608    29,280        724.6  fusion::<unnamed>::weight_kernel(const float *, const float *, float *, unsigned long, unsigned lon…
+      7.2        3,367,909        224  15,035.3  15,200.0    13,728    16,127        432.5  fusion::<unnamed>::grayscale_kernel(const float *, float *, unsigned long)                          
+      2.6        1,196,371        112  10,681.9  10,911.5     9,376    11,424        473.7  fusion::<unnamed>::normalize_batch_kernel(float *, const float *, unsigned long, unsigned long)     
+      2.5        1,175,287        112  10,493.6  10,704.0     8,960    11,072        470.1  fusion::<unnamed>::accumulate_weights_kernel(const float *, float *, unsigned long, unsigned long, …
+      0.9          421,404         32  13,168.9   5,664.0     2,688    40,224     14,928.3  fusion::<unnamed>::add_kernel(const float *, const float *, float *, unsigned long, int *)          
+
+[6/7] Executing 'gpumemtimesum' stats report
+
+CUDA Memory Operation Statistics (by time):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)      Operation     
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ------------------
+     95.5       82,750,893    224  369,423.6  369,549.0   350,909   418,076      7,723.2  [CUDA memcpy HtoD]
+      4.2        3,604,833     56   64,372.0    1,888.0       736   446,076    154,902.2  [CUDA memcpy DtoH]
+      0.3          260,735     56    4,656.0    3,104.0     1,120    13,120      3,427.0  [CUDA memset]     
+
+[7/7] Executing 'gpumemsizesum' stats report
+
+CUDA Memory Operation Statistics (by size):
+
+ Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)      Operation     
+ ----------  -----  --------  --------  --------  --------  -----------  ------------------
+    928.908    224     4.147     4.147     4.147     4.147        0.000  [CUDA memcpy HtoD]
+     55.268     56     0.987     0.260     0.000     4.147        1.398  [CUDA memset]     
+     33.175     56     0.592     0.000     0.000     4.147        1.464  [CUDA memcpy DtoH]
+
+Generated:
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/batch-size-20261203/warm-incremental.nsys-rep
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/batch-size-20261203/warm-incremental.sqlite
+

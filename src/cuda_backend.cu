@@ -251,6 +251,14 @@ NeighborhoodVariant neighborhood_variant() {
     throw std::invalid_argument("FUSION_CUDA_NEIGHBORHOOD must be baseline, tiled, fused, or tiled-fused");
 }
 
+bool cache_input_images() {
+    const char* setting = std::getenv("FUSION_CUDA_CACHE_INPUTS");
+    const std::string_view value = setting ? setting : "";
+    if (value.empty() || value == "off") return false;
+    if (value == "on") return true;
+    throw std::invalid_argument("FUSION_CUDA_CACHE_INPUTS must be on or off");
+}
+
 std::optional<std::size_t> positive_environment_value(const char* name) {
     const char* setting = std::getenv(name);
     if (!setting) return std::nullopt;
@@ -324,12 +332,14 @@ public:
         return bytes(std::max(peak, add(add(live, multiply(3, pyramid_pixels_)), reconstruction_)));
     }
 
-    std::size_t batched(std::size_t batch) const {
+    std::size_t batched(std::size_t batch, std::size_t image_exposures) const {
         const auto blended = multiply(3, pyramid_pixels_);
         const auto laplacian = levels_ > 1 ? multiply(3, pixels_[0]) : 0;
         const auto per_exposure = add(add(multiply(4, pyramid_pixels_), pixels_[0]), laplacian);
         const auto fixed = add(add(blended, pixels_[0]), std::max(reduction_, expansion_[0]));
-        return bytes(std::max(add(fixed, multiply(batch, per_exposure)), add(blended, reconstruction_)));
+        const auto cached_images = multiply(multiply(3, pixels_[0]), image_exposures - batch);
+        const auto processing = add(add(fixed, multiply(batch, per_exposure)), cached_images);
+        return bytes(std::max(processing, add(blended, reconstruction_)));
     }
 
 private:
@@ -352,8 +362,11 @@ private:
 };
 
 ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t levels,
-                             std::size_t exposures, bool fused) {
+                             std::size_t exposures, bool fused, bool cache_inputs) {
     const FusionMemoryEstimate estimate(width, height, levels, fused);
+    const auto batched_estimate = [&](std::size_t batch) {
+        return estimate.batched(batch, cache_inputs ? exposures : batch);
+    };
     const auto budget_mib = positive_environment_value("FUSION_CUDA_MEMORY_BUDGET_MIB");
     const auto batch_size = positive_environment_value("FUSION_CUDA_BATCH_SIZE");
     const char* setting = std::getenv("FUSION_CUDA_EXECUTION");
@@ -370,7 +383,7 @@ ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t 
     if (mode != "auto" && !budget_mib) {
         if (mode == "resident") return {true, exposures, estimate.resident(exposures)};
         const auto batch = std::min(batch_size.value_or(1), exposures);
-        return {false, batch, estimate.batched(batch)};
+        return {false, batch, batched_estimate(batch)};
     }
 
     const auto budget_bytes = budget_mib ? checked_product(*budget_mib, 1024 * 1024)
@@ -387,11 +400,11 @@ ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t 
     }
     if (mode != "auto") {
         const auto batch = std::min(batch_size.value_or(1), exposures);
-        const auto required = estimate.batched(batch);
+        const auto required = batched_estimate(batch);
         if (required > limit) throw std::runtime_error("Selected CUDA batch exceeds the memory budget");
         return {false, batch, required};
     }
-    const auto minimum = estimate.batched(1);
+    const auto minimum = batched_estimate(1);
     if (minimum > limit) {
         throw std::runtime_error("Even one exposure needs " + std::to_string(minimum) +
                                  " bytes of GPU buffers, but only " + std::to_string(limit) +
@@ -401,10 +414,10 @@ ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t 
     std::size_t lower = 1, upper = exposures;
     while (lower < upper) {
         const auto middle = lower + (upper - lower) / 2 + 1;
-        if (estimate.batched(middle) <= limit) lower = middle;
+        if (batched_estimate(middle) <= limit) lower = middle;
         else upper = middle - 1;
     }
-    return {false, lower, estimate.batched(lower)};
+    return {false, lower, batched_estimate(lower)};
 }
 
 __device__ std::size_t reflected_index(std::size_t index, int offset, std::size_t length) {
@@ -783,7 +796,7 @@ __global__ void accumulate_blend_kernel(const float* weights, const float* image
 }
 
 RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
-                      std::size_t batch_size, bool tiled, bool fused,
+                      std::size_t batch_size, bool tiled, bool fused, bool cache_inputs,
                       detail::CudaStageTimings* timings) {
     const auto width = images.front().width;
     const auto height = images.front().height;
@@ -801,23 +814,23 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
     gaussian_weights.reserve(levels);
     blended.reserve(levels);
     gaussian_images.push_back({width, height, std::make_unique<DeviceBuffer<float>>(
-        checked_product(batch_pixels, 3))});
+        checked_product(checked_product(pixels, cache_inputs ? images.size() : batch_size), 3))});
     gaussian_weights.push_back({width, height, std::make_unique<DeviceBuffer<float>>(batch_pixels)});
     auto* image = gaussian_images.front().pixels->get();
     auto* weights = gaussian_weights.front().pixels->get();
-    const auto upload = [&](std::size_t first, std::size_t count) {
+    const auto upload = [&](std::size_t first, std::size_t count, float* destination) {
         for (std::size_t i = 0; i < count; ++i) {
-            check_cuda(cudaMemcpy(image + i * rgb_count, images[first + i].pixels.data(),
+            check_cuda(cudaMemcpy(destination + i * rgb_count, images[first + i].pixels.data(),
                                   rgb_count * sizeof(float), cudaMemcpyHostToDevice),
                        "copy exposure to CUDA");
         }
     };
-    const auto compute_weights = [&](std::size_t count) {
+    const auto compute_weights = [&](std::size_t count, const float* current_image) {
         const auto active_pixels = count * pixels;
-        grayscale_kernel<<<block_count(active_pixels), threads_per_block>>>(image, gray.get(), active_pixels);
+        grayscale_kernel<<<block_count(active_pixels), threads_per_block>>>(current_image, gray.get(), active_pixels);
         check_kernel("CUDA batched grayscale kernel");
         weight_kernel<<<block_count(active_pixels), threads_per_block>>>(
-            image, gray.get(), weights, width, height, active_pixels);
+            current_image, gray.get(), weights, width, height, active_pixels);
         check_kernel("CUDA batched weight kernel");
     };
     std::unique_ptr<StageEvents> events;
@@ -840,8 +853,9 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
     // Pass one keeps only the sum across exposures, in input order.
     for (std::size_t first = 0; first < images.size();) {
         const auto count = std::min(batch_size, images.size() - first);
-        upload(first, count);
-        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count); });
+        auto* current_image = image + (cache_inputs ? first * rgb_count : 0);
+        upload(first, count, current_image);
+        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count, current_image); });
         first += count;
         measure(&detail::CudaStageTimings::normalization_ms, [&] {
             accumulate_weights_kernel<<<blocks, threads_per_block>>>(
@@ -887,9 +901,10 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
     // Pass two adds each batch's normalized exposures to the running blended pyramid.
     for (std::size_t first = 0; first < images.size();) {
         const auto count = std::min(batch_size, images.size() - first);
-        upload(first, count);
+        auto* current_image = image + (cache_inputs ? first * rgb_count : 0);
+        if (!cache_inputs) upload(first, count, current_image);
         first += count;
-        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count); });
+        measure(&detail::CudaStageTimings::quality_ms, [&] { compute_weights(count, current_image); });
         measure(&detail::CudaStageTimings::normalization_ms, [&] {
             const auto active_pixels = count * pixels;
             normalize_batch_kernel<<<block_count(active_pixels), threads_per_block>>>(
@@ -903,7 +918,8 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
                 const auto previous_pixels = previous.width * previous.height;
                 const auto next_pixels = next.width * next.height;
                 for (std::size_t i = 0; i < count; ++i) {
-                    reduce_device(previous.pixels->get() + i * previous_pixels * 3,
+                    const auto* previous_image = level == 1 ? current_image : previous.pixels->get();
+                    reduce_device(previous_image + i * previous_pixels * 3,
                                   previous.width, previous.height,
                                   next.pixels->get() + i * next_pixels * 3, 3, filter_scratch->get(), tiled);
                     reduce_device(gaussian_weights[level - 1].pixels->get() + i * previous_pixels,
@@ -917,13 +933,14 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
             const auto& fine = gaussian_images[level];
             const auto level_pixels = fine.width * fine.height;
             const auto level_rgb = level_pixels * 3;
-            const float* contribution = fine.pixels->get();
+            const auto* fine_image = level == 0 ? current_image : fine.pixels->get();
+            const float* contribution = fine_image;
             if (level + 1 < levels) {
                 const auto& coarse = gaussian_images[level + 1];
                 measure(&detail::CudaStageTimings::laplacian_ms, [&] {
                     const auto coarse_rgb = coarse.width * coarse.height * 3;
                     for (std::size_t i = 0; i < count; ++i) {
-                        const auto* fine_input = fine.pixels->get() + i * level_rgb;
+                        const auto* fine_input = fine_image + i * level_rgb;
                         auto* output = laplacian->get() + i * level_rgb;
                         expand_device(coarse.pixels->get() + i * coarse_rgb, coarse.width, coarse.height,
                                       output, fine.width, fine.height,
@@ -1318,13 +1335,14 @@ private:
         const auto variant = neighborhood_variant();
         const bool tiled = variant == NeighborhoodVariant::tiled || variant == NeighborhoodVariant::tiled_fused;
         const bool fused = variant == NeighborhoodVariant::fused || variant == NeighborhoodVariant::tiled_fused;
-        const auto plan = plan_execution(width, height, levels, exposures, fused);
+        const bool cache_inputs = cache_input_images();
+        const auto plan = plan_execution(width, height, levels, exposures, fused, cache_inputs);
         if (timings) {
             timings->resident_execution = plan.resident;
             timings->execution_batch_size = plan.batch_size;
             timings->estimated_peak_bytes = plan.estimated_peak_bytes;
         }
-        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, timings);
+        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, cache_inputs, timings);
         const auto pixels = width * height;
         const auto weight_count = checked_product(pixels, exposures);
         const auto image_count = checked_product(weight_count, 3);
