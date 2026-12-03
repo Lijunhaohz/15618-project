@@ -4,17 +4,49 @@ import os
 import subprocess
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import compare_cuda_sync
+
 spec = importlib.util.spec_from_file_location('profiling', ROOT / 'scripts/profiling.py')
 profiling = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profiling)
 cuda_spec = importlib.util.spec_from_file_location('cuda_environment', ROOT / 'scripts/cuda_environment.py')
 cuda_environment = importlib.util.module_from_spec(cuda_spec)
 cuda_spec.loader.exec_module(cuda_environment)
+
+
+class SyncComparisonTests(unittest.TestCase):
+    def test_parser_requires_all_trials_and_metrics(self):
+        lines = [
+            f'Sample: {metric} trial={trial} ms=1.0'
+            for metric in compare_cuda_sync.EXPECTED_METRICS for trial in range(2)
+        ]
+        lines.extend([
+            'Device memory: trial=0 peak_bytes=20 allocated_bytes=30 allocations=2 live_bytes=0',
+            'Device memory: trial=1 peak_bytes=20 allocated_bytes=30 allocations=2 live_bytes=0',
+            'Uninstrumented CUDA vs CPU: max_abs=1e-07 rmse=1e-08',
+        ])
+        samples, memory, errors = compare_cuda_sync.parse_output('\n'.join(lines), 2)
+        self.assertEqual(len(samples), 16)
+        self.assertEqual(len(memory), 2)
+        self.assertEqual(errors[0][1:], ('1e-07', '1e-08'))
+        with self.assertRaisesRegex(RuntimeError, 'Missing or duplicate'):
+            compare_cuda_sync.parse_output('\n'.join(lines[:-3] + lines[-2:]), 2)
+        with self.assertRaisesRegex(RuntimeError, 'correctness threshold'):
+            compare_cuda_sync.parse_output('\n'.join(lines[:-1] + [
+                'Uninstrumented CUDA vs CPU: max_abs=1e-03 rmse=1e-08',
+            ]), 2)
+        with self.assertRaisesRegex(RuntimeError, 'remain live'):
+            compare_cuda_sync.parse_output('\n'.join(lines[:-2] + [
+                'Device memory: trial=1 peak_bytes=20 allocated_bytes=30 allocations=2 live_bytes=1',
+                lines[-1],
+            ]), 2)
 
 
 class ProfilingTests(unittest.TestCase):

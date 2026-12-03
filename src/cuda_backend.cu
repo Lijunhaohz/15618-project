@@ -2,6 +2,7 @@
  * Implements the CUDA backend for image fusion.
  */
 #include "fusion/backend.hpp"
+#include "cuda_sync.hpp"
 #include "cuda_timing.hpp"
 
 #include <cuda_runtime.h>
@@ -23,11 +24,9 @@
 namespace fusion {
 namespace {
 
-void check_cuda(cudaError_t status, const char* operation) {
-    if (status != cudaSuccess) {
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
-    }
-}
+using detail::check_cuda;
+using detail::check_kernel;
+using detail::check_stage;
 
 void check_cuda_device() {
     int count = 0;
@@ -267,12 +266,6 @@ std::optional<std::size_t> positive_environment_value(const char* name) {
 unsigned int block_count(std::size_t work) {
     const auto blocks = work / threads_per_block + (work % threads_per_block != 0);
     return static_cast<unsigned int>(std::min<std::size_t>(blocks, 65535));
-}
-
-void check_kernel(const char* operation) {
-    // Check both launch errors and errors from executing the kernel.
-    check_cuda(cudaGetLastError(), operation);
-    check_cuda(cudaDeviceSynchronize(), operation);
 }
 
 std::size_t half_rounded_up(std::size_t value) {
@@ -855,6 +848,7 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
                 weights, sums.get(), pixels, count, first == images.size() ? invalid.get() : nullptr);
             check_kernel("CUDA weight sum accumulation kernel");
         });
+        check_stage("CUDA batched weight-sum stage");
     }
     int invalid_sum = 0;
     check_cuda(cudaMemcpy(&invalid_sum, invalid.get(), sizeof(int), cudaMemcpyDeviceToHost),
@@ -951,6 +945,7 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
                 check_kernel("CUDA batched blending kernel");
             });
         }
+        check_stage("CUDA batched pyramid and blending stage");
     }
     check_nonfinite(invalid, "Non-finite value produced while blending");
     if (laplacian) laplacian->release();
@@ -963,6 +958,7 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
     measure(&detail::CudaStageTimings::reconstruction_ms, [&] {
         reconstructed = reconstruct_device(blended, invalid);
     });
+    check_stage("CUDA batched reconstruction stage");
     if (events) {
         events->record(3);
         events->wait(3);
@@ -1310,6 +1306,7 @@ private:
     RgbImage fuse_impl(const std::vector<RgbImage>& images, const FusionOptions& options,
                        detail::CudaStageTimings* timings) {
         AllocationScope allocation_scope(timings);
+        detail::CudaSyncScope sync_scope;
         validate_images(images);
         const auto width = images.front().width;
         const auto height = images.front().height;
@@ -1361,6 +1358,7 @@ private:
             gaussian_images[0].pixels->get(), gray.get(), gaussian_weights[0].pixels->get(),
             width, height, weight_count);
         check_kernel("CUDA weight kernel");
+        check_stage("CUDA quality-weight stage");
 
         if (events) events->record(1);
         check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA sum flag");
@@ -1368,6 +1366,7 @@ private:
         normalize_kernel<<<block_count(pixels), threads_per_block>>>(
             gaussian_weights[0].pixels->get(), pixels, exposures, invalid.get());
         check_kernel("CUDA normalization kernel");
+        check_stage("CUDA normalization stage");
         
         int invalid_sum = 0;
         check_cuda(cudaMemcpy(&invalid_sum, invalid.get(), sizeof(int), cudaMemcpyDeviceToHost),
@@ -1407,6 +1406,7 @@ private:
             gaussian_weights.push_back({next_width, next_height, std::move(next_weight)});
         }
 
+        check_stage("CUDA Gaussian pyramid stage");
         if (reduction_scratch) reduction_scratch->release();
 
         if (events) events->record(3);
@@ -1445,6 +1445,7 @@ private:
             laplacian.push_back({fine.width, fine.height, std::move(current)});
         }
 
+        check_stage("CUDA Laplacian pyramid stage");
         if (events) events->record(4);
         check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA non-finite flag");
         for (std::size_t level = 0; level < levels; ++level) {
@@ -1460,8 +1461,10 @@ private:
             blended.push_back({image.width, image.height, std::move(output)});
         }
 
+        check_stage("CUDA blending stage");
         if (events) events->record(5);
         auto reconstructed = reconstruct_device(blended, invalid);
+        check_stage("CUDA reconstruction stage");
         if (events) {
             events->record(6);
             events->finish(*timings);

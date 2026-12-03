@@ -1,4 +1,4 @@
-# Milestone experiments
+# Experiments
 
 Run from the repository root on the Linux CUDA machine:
 
@@ -84,6 +84,44 @@ and pass their directories with `--dataset`; record identical preprocessing for
 every exposure. The script neither downloads nor resizes images. All inputs in
 a case must be aligned and match dimensions. Exposure selections span sorted
 filenames; one-exposure tests use the middle file. Invalid depths fail explicitly.
+
+## Synchronization ablation
+
+The fusion call defaults to `FUSION_CUDA_SYNC=stage`: it checks launch errors
+immediately and uses the default stream's ordering and checked stream
+synchronization at stage or batch boundaries. Set `FUSION_CUDA_SYNC=kernel`
+to synchronize the device after every kernel for closer error localization.
+Synchronous copies, allocations, frees, numerical
+checks, and event waits can still block or report asynchronous errors. The
+standalone backend stage APIs retain per-kernel synchronization. The
+environment value must be empty, `kernel`, or `stage`.
+
+To reproduce the timing comparison with an existing Release CUDA build:
+
+```sh
+python3 scripts/compare_cuda_sync.py \
+  --benchmark /tmp/fusion-build/cuda_benchmark --dataset data/memorial \
+  --output /tmp/fusion-sync-comparison --counts 3 9 --levels 5 \
+  --rounds 8 --warmups 3 --trials 5
+```
+
+Each case rotates the eight combinations of synchronization policy, resident
+or incremental execution, and baseline or fused neighborhoods. Eight rounds
+put each combination in every position once. The output retains all timing,
+allocation and correctness samples, the order and inputs, hashes, Git state,
+and initial/final machine information. Compare matched cases and independent
+rounds; do not assume that timing variation is entirely due to synchronization.
+Profile separately with Nsight Systems, since profiler overhead and CUDA
+initialization affect timelines. For example:
+
+```sh
+FUSION_CUDA_EXECUTION=incremental FUSION_CUDA_SYNC=stage \
+  nsys profile --trace=cuda,osrt --sample=none --cpuctxsw=none --stats=true \
+  --output /tmp/fusion-incremental \
+  /tmp/fusion-build/exposure_fusion --backend cuda --levels 5 \
+  --output /tmp/fused.png data/memorial/memorial00.png \
+  data/memorial/memorial07.png data/memorial/memorial15.png
+```
 
 ## Interpretation
 

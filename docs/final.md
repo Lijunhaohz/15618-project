@@ -140,3 +140,91 @@ else
 ```
 
 For example, in the 14-exposure experiment above, a 25 MiB budget selected incremental execution, while a 100 MiB budget selected batches of seven. A 256 MiB budget allowed resident execution.
+
+## Reducing synchronization between CUDA kernels
+
+Before this change, each kernel launch was followed by an immediate launch-error
+check and a device-wide synchronization. This made errors easier to locate, but
+also made the CPU wait after every kernel. Incremental execution launches extra
+kernels for its two passes, so it can incur more of these waits.
+
+The new **stage synchronization** option keeps the immediate launch-error
+check, but relies on the default stream to run dependent kernels in order.
+Instead of synchronizing after every kernel, it checks for asynchronous
+execution errors **at stage or batch boundaries**. 
+
+To keep the original behavior for debugging purpose, we set two options:
+- `FUSION_CUDA_SYNC=stage`: synchronize at stage or batch boundaries. This is the default for fusion calls when the variable is unset or empty.
+- `FUSION_CUDA_SYNC=kernel`: retain the original kernel-level synchronization.
+
+For example, the quality-weight stage previously waited after each kernel
+(simplified):
+
+```c++
+grayscale_kernel<<<...>>>(...);
+check_cuda(cudaGetLastError(), "grayscale launch");
+check_cuda(cudaDeviceSynchronize(), "grayscale execution");
+
+weight_kernel<<<...>>>(...);
+check_cuda(cudaGetLastError(), "weight launch");
+check_cuda(cudaDeviceSynchronize(), "weight execution");
+```
+
+With stage synchronization, the weight kernel follows the grayscale kernel
+in the same stream, and execution is checked once at the stage boundary:
+
+```c++
+grayscale_kernel<<<...>>>(...);
+check_cuda(cudaGetLastError(), "grayscale launch");
+
+weight_kernel<<<...>>>(...);
+check_cuda(cudaGetLastError(), "weight launch");
+check_cuda(cudaStreamSynchronize(nullptr), "quality-weight stage");
+```
+
+### Analysis and experimental results
+
+We first used Nsight Systems to record the original resident and incremental
+execution timelines, then recorded the same cases with stage synchronization.
+These single profiled runs used three Memorial exposures, five pyramid levels,
+and the baseline neighborhood variant:
+
+| Execution mode | Before: device synchronizations / API time | After: stream synchronizations / API time | Kernel launches |
+|---|---:|---:|---:|
+| Resident | 104 / 1.638 ms | 6 / 0.374 ms | 104 |
+| Incremental | 129 / 2.400 ms | 7 / 1.534 ms | 129 |
+
+These API times include waiting for GPU work and profiler effects; their
+difference is not a direct measurement of CPU overhead saved. Removing the
+device synchronizations does not remove all waiting: synchronous copies,
+allocations, frees, and numerical checks remain. In the original traces,
+resident made three host-to-device transfers, while incremental made six
+because it uploads images in both passes.
+
+We then measured wall time using 3 and 9 Memorial exposures at five levels. We rotated the order of the
+eight combinations of synchronization, execution mode, and neighborhood
+variant over eight rounds. Each run used three warmups and five measured
+trials. The table shows the median of the per-round wall-time medians,
+including transfers but excluding image I/O. 
+
+| Exposures | Execution | Neighborhood | Per-kernel (ms) | Stage (ms) | Paired improvement |
+|---:|---|---|---:|---:|---:|
+| 3 | Resident | Baseline | 9.308 | 8.921 | 4.10% |
+| 3 | Resident | Fused | 9.090 | 8.724 | 4.09% |
+| 3 | Incremental | Baseline | 9.673 | 9.154 | 5.71% |
+| 3 | Incremental | Fused | 9.520 | 9.083 | 4.58% |
+| 9 | Resident | Baseline | 21.740 | 20.758 | 4.57% |
+| 9 | Resident | Fused | 21.301 | 20.373 | 4.53% |
+| 9 | Incremental | Baseline | 23.694 | 22.472 | 5.22% |
+| 9 | Incremental | Fused | 23.374 | 22.172 | 5.10% |
+
+Stage synchronization improved the median in all eight combinations and
+worked with the fused variant. Results varied across rounds: for the
+three-exposure resident baseline, stage synchronization was faster in seven
+of eight rounds, with paired changes ranging from -0.54% to 16.48%.
+Incremental remained slower than resident on these inputs despite the
+improvement.
+
+Source data and detailed methodology: [synchronization analysis](../results/synchronization-result/analysis.md),
+[raw samples](../results/synchronization-result/ablation/), and
+[reproduction instructions](experiments.md#synchronization-ablation).

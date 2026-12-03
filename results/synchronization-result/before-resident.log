@@ -1,0 +1,90 @@
+Saved fused image to /tmp/fusion-sync-resident.png
+Generating '/tmp/nsys-report-0e6b.qdstrm'
+[1/7] [0%                          ] before-resident.nsys-rep[1/7] [0%                          ] before-resident.nsys-rep[1/7] [==20%                       ] before-resident.nsys-rep[1/7] [=======39%                  ] before-resident.nsys-rep[1/7] [=======================94%  ] before-resident.nsys-rep[1/7] [========================100%] before-resident.nsys-rep
+[2/7] [0%                          ] before-resident.sqlite[2/7] [1%                          ] before-resident.sqlite[2/7] [2%                          ] before-resident.sqlite[2/7] [3%                          ] before-resident.sqlite[2/7] [4%                          ] before-resident.sqlite[2/7] [5%                          ] before-resident.sqlite[2/7] [6%                          ] before-resident.sqlite[2/7] [7%                          ] before-resident.sqlite[2/7] [8%                          ] before-resident.sqlite[2/7] [9%                          ] before-resident.sqlite[2/7] [10%                         ] before-resident.sqlite[2/7] [11%                         ] before-resident.sqlite[2/7] [12%                         ] before-resident.sqlite[2/7] [13%                         ] before-resident.sqlite[2/7] [14%                         ] before-resident.sqlite[2/7] [=15%                        ] before-resident.sqlite[2/7] [=16%                        ] before-resident.sqlite[2/7] [=17%                        ] before-resident.sqlite[2/7] [==18%                       ] before-resident.sqlite[2/7] [==19%                       ] before-resident.sqlite[2/7] [==20%                       ] before-resident.sqlite[2/7] [==21%                       ] before-resident.sqlite[2/7] [===22%                      ] before-resident.sqlite[2/7] [===23%                      ] before-resident.sqlite[2/7] [===24%                      ] before-resident.sqlite[2/7] [====25%                     ] before-resident.sqlite[2/7] [====26%                     ] before-resident.sqlite[2/7] [====27%                     ] before-resident.sqlite[2/7] [====28%                     ] before-resident.sqlite[2/7] [=====29%                    ] before-resident.sqlite[2/7] [=====30%                    ] before-resident.sqlite[2/7] [=====31%                    ] before-resident.sqlite[2/7] [=====32%                    ] before-resident.sqlite[2/7] [======33%                   ] before-resident.sqlite[2/7] [======34%                   ] before-resident.sqlite[2/7] [======35%                   ] before-resident.sqlite[2/7] [=======36%                  ] before-resident.sqlite[2/7] [=======37%                  ] before-resident.sqlite[2/7] [=======38%                  ] before-resident.sqlite[2/7] [=======39%                  ] before-resident.sqlite[2/7] [========40%                 ] before-resident.sqlite[2/7] [========41%                 ] before-resident.sqlite[2/7] [========42%                 ] before-resident.sqlite[2/7] [=========43%                ] before-resident.sqlite[2/7] [=========44%                ] before-resident.sqlite[2/7] [=========45%                ] before-resident.sqlite[2/7] [=========46%                ] before-resident.sqlite[2/7] [==========47%               ] before-resident.sqlite[2/7] [==========48%               ] before-resident.sqlite[2/7] [==========49%               ] before-resident.sqlite[2/7] [===========50%              ] before-resident.sqlite[2/7] [===========51%              ] before-resident.sqlite[2/7] [===========52%              ] before-resident.sqlite[2/7] [===========53%              ] before-resident.sqlite[2/7] [============54%             ] before-resident.sqlite[2/7] [============55%             ] before-resident.sqlite[2/7] [============56%             ] before-resident.sqlite[2/7] [============57%             ] before-resident.sqlite[2/7] [=============58%            ] before-resident.sqlite[2/7] [=============59%            ] before-resident.sqlite[2/7] [=============60%            ] before-resident.sqlite[2/7] [==============61%           ] before-resident.sqlite[2/7] [==============62%           ] before-resident.sqlite[2/7] [==============63%           ] before-resident.sqlite[2/7] [==============64%           ] before-resident.sqlite[2/7] [===============65%          ] before-resident.sqlite[2/7] [===============66%          ] before-resident.sqlite[2/7] [===============67%          ] before-resident.sqlite[2/7] [================68%         ] before-resident.sqlite[2/7] [================69%         ] before-resident.sqlite[2/7] [================70%         ] before-resident.sqlite[2/7] [================71%         ] before-resident.sqlite[2/7] [=================72%        ] before-resident.sqlite[2/7] [=================73%        ] before-resident.sqlite[2/7] [=================74%        ] before-resident.sqlite[2/7] [==================75%       ] before-resident.sqlite[2/7] [==================76%       ] before-resident.sqlite[2/7] [==================77%       ] before-resident.sqlite[2/7] [==================78%       ] before-resident.sqlite[2/7] [===================79%      ] before-resident.sqlite[2/7] [===================80%      ] before-resident.sqlite[2/7] [===================81%      ] before-resident.sqlite[2/7] [===================82%      ] before-resident.sqlite[2/7] [====================83%     ] before-resident.sqlite[2/7] [====================84%     ] before-resident.sqlite[2/7] [====================85%     ] before-resident.sqlite[2/7] [=====================86%    ] before-resident.sqlite[2/7] [=====================87%    ] before-resident.sqlite[2/7] [=====================88%    ] before-resident.sqlite[2/7] [=====================89%    ] before-resident.sqlite[2/7] [======================90%   ] before-resident.sqlite[2/7] [======================91%   ] before-resident.sqlite[2/7] [======================92%   ] before-resident.sqlite[2/7] [=======================93%  ] before-resident.sqlite[2/7] [=======================94%  ] before-resident.sqlite[2/7] [=======================95%  ] before-resident.sqlite[2/7] [=======================96%  ] before-resident.sqlite[2/7] [========================97% ] before-resident.sqlite[2/7] [========================98% ] before-resident.sqlite[2/7] [========================99% ] before-resident.sqlite[2/7] [========================100%] before-resident.sqlite[2/7] [========================100%] before-resident.sqlite
+[3/7] Executing 'osrtsum' stats report
+
+Operating System Runtime API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls    Avg (ns)       Med (ns)     Min (ns)   Max (ns)     StdDev (ns)            Name         
+ --------  ---------------  ---------  -------------  -------------  --------  -----------  -------------  ----------------------
+     48.8      657,397,334          2  328,698,667.0  328,698,667.0   636,411  656,760,923  463,950,091.7  sem_wait              
+     44.5      598,774,496         15   39,918,299.7   11,634,208.0    62,287  197,534,993   58,587,141.6  poll                  
+      3.7       49,436,926        579       85,383.3       11,104.0     1,178   11,318,781      665,706.7  ioctl                 
+      1.4       19,385,738         36      538,492.7        2,674.0     1,044   17,937,380    2,989,313.7  fclose                
+      0.9       12,104,220         53      228,381.5        7,304.0     1,279    4,154,824      898,797.2  fopen                 
+      0.2        2,636,787        176       14,981.7        1,528.0     1,004    2,341,167      176,346.8  fread                 
+      0.2        2,141,132          6      356,855.3      414,266.0     1,005      706,740      297,372.2  fcntl                 
+      0.1        1,418,430         31       45,755.8        6,765.0     5,352      948,763      168,185.4  mmap64                
+      0.1          760,689         10       76,068.9       47,693.5    42,872      209,574       51,766.4  sem_timedwait         
+      0.1          678,465         88        7,709.8        4,607.0     1,154      172,476       22,828.9  fwrite                
+      0.0          284,174          5       56,834.8       37,520.0    31,856      141,290       47,373.0  pthread_create        
+      0.0          243,766         49        4,974.8        3,950.0     2,464       16,484        2,450.3  open64                
+      0.0          224,550          7       32,078.6       31,508.0     2,117       54,140       17,060.9  fgets                 
+      0.0          163,742         18        9,096.8        7,142.5     1,455       43,830       10,175.0  mmap                  
+      0.0           33,610          6        5,601.7        5,352.5     3,799        7,153        1,289.9  munmap                
+      0.0           30,328          5        6,065.6        3,384.0     2,212       15,447        5,425.5  open                  
+      0.0           27,872          8        3,484.0        1,329.0     1,056       10,528        3,940.4  read                  
+      0.0           17,230          1       17,230.0       17,230.0    17,230       17,230            0.0  fopen64               
+      0.0           14,557          1       14,557.0       14,557.0    14,557       14,557            0.0  connect               
+      0.0           12,532          8        1,566.5        1,312.5     1,048        2,290          498.5  write                 
+      0.0           12,046          3        4,015.3        4,373.0     2,118        5,555        1,746.2  pipe2                 
+      0.0           11,480          2        5,740.0        5,740.0     3,654        7,826        2,950.0  socket                
+      0.0            7,939          2        3,969.5        3,969.5     2,991        4,948        1,383.8  fflush                
+      0.0            2,477          2        1,238.5        1,238.5     1,115        1,362          174.7  pthread_cond_broadcast
+      0.0            1,108          1        1,108.0        1,108.0     1,108        1,108            0.0  bind                  
+
+[4/7] Executing 'cudaapisum' stats report
+
+CUDA API Statistics:
+
+ Time (%)  Total Time (ns)  Num Calls   Avg (ns)    Med (ns)   Min (ns)   Max (ns)    StdDev (ns)            Name         
+ --------  ---------------  ---------  -----------  ---------  --------  -----------  ------------  ----------------------
+     98.2      379,860,929         51  7,448,253.5    3,035.0     1,731  378,882,796  53,051,471.7  cudaMalloc            
+      0.5        2,082,880         15    138,858.7   13,088.0    10,103      584,144     215,172.9  cudaMemcpy            
+      0.5        1,972,611         51     38,678.6    2,639.0     1,695      333,877      73,056.8  cudaFree              
+      0.4        1,638,395        104     15,753.8    9,489.5     4,498       61,538      13,745.7  cudaDeviceSynchronize 
+      0.3        1,070,852        104     10,296.7    2,414.0     2,093      694,921      67,898.2  cudaLaunchKernel      
+      0.1          350,867          2    175,433.5  175,433.5     3,562      347,305     243,063.0  cudaMemset            
+      0.0              848          1        848.0      848.0       848          848           0.0  cuModuleGetLoadingMode
+
+[5/7] Executing 'gpukernsum' stats report
+
+CUDA Kernel Statistics:
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)                                                  Name                                                
+ --------  ---------------  ---------  --------  --------  --------  --------  -----------  ----------------------------------------------------------------------------------------------------
+     41.2          539,005         32  16,843.9  10,863.5     4,128    51,552     16,037.9  void fusion::<unnamed>::expand_kernel<(bool)0>(const float *, float *, unsigned long, unsigned long…
+     27.4          359,168         48   7,482.7   4,288.0     3,456    29,184      6,553.9  fusion::<unnamed>::reduce_kernel(const float *, float *, unsigned long, unsigned long, unsigned lon…
+     11.3          147,423         12  12,285.3   5,952.0     2,880    34,432     13,393.3  fusion::<unnamed>::subtract_kernel(const float *, const float *, float *, unsigned long)            
+      7.1           92,960          5  18,592.0   7,424.0     4,000    59,584     23,549.9  fusion::<unnamed>::blend_kernel(const float *, const float *, float *, unsigned long, unsigned long…
+      4.4           57,055          1  57,055.0  57,055.0    57,055    57,055          0.0  fusion::<unnamed>::weight_kernel(const float *, const float *, float *, unsigned long, unsigned lon…
+      3.9           51,008          4  12,752.0   5,840.0     3,040    36,288     15,847.5  fusion::<unnamed>::add_kernel(const float *, const float *, float *, unsigned long, int *)          
+      3.1           41,088          1  41,088.0  41,088.0    41,088    41,088          0.0  fusion::<unnamed>::grayscale_kernel(const float *, float *, unsigned long)                          
+      1.6           21,279          1  21,279.0  21,279.0    21,279    21,279          0.0  fusion::<unnamed>::normalize_kernel(float *, unsigned long, unsigned long, int *)                   
+
+[6/7] Executing 'gpumemtimesum' stats report
+
+CUDA Memory Operation Statistics (by time):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)      Operation     
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ------------------
+     71.0        1,140,315      3  380,105.0  378,143.0   376,254   385,918      5,122.0  [CUDA memcpy HtoD]
+     28.7          460,542     11   41,867.5    1,600.0     1,568   443,582    133,233.7  [CUDA memcpy DtoH]
+      0.2            2,752      1    2,752.0    2,752.0     2,752     2,752          0.0  [CUDA memcpy DtoD]
+      0.2            2,431      2    1,215.5    1,215.5     1,215     1,216          0.7  [CUDA memset]     
+
+[7/7] Executing 'gpumemsizesum' stats report
+
+CUDA Memory Operation Statistics (by size):
+
+ Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)      Operation     
+ ----------  -----  --------  --------  --------  --------  -----------  ------------------
+     12.441      3     4.147     4.147     4.147     4.147        0.000  [CUDA memcpy HtoD]
+      4.147     11     0.377     0.000     0.000     4.147        1.250  [CUDA memcpy DtoH]
+      0.050      1     0.050     0.050     0.050     0.050        0.000  [CUDA memcpy DtoD]
+      0.000      2     0.000     0.000     0.000     0.000        0.000  [CUDA memset]     
+
+Generated:
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/synchronization-20261203/before-resident.nsys-rep
+    /afs/andrew.cmu.edu/usr12/junhaoli/private/15618-F26/15618-project/results/synchronization-20261203/before-resident.sqlite
