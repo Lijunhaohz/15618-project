@@ -143,8 +143,8 @@ FUSION_CUDA_EXECUTION=incremental FUSION_CUDA_SYNC=stage \
   nsys profile --trace=cuda,osrt --sample=none --cpuctxsw=none --stats=true \
   --output /tmp/fusion-incremental \
   /tmp/fusion-build/exposure_fusion --backend cuda --levels 5 \
-  --output /tmp/fused.png data/memorial/memorial00.png \
-  data/memorial/memorial07.png data/memorial/memorial15.png
+  --output /tmp/fused.png data/memorial/00.png \
+  data/memorial/07.png data/memorial/15.png
 ```
 
 ## Interpretation
