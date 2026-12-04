@@ -10,11 +10,11 @@
 \doublespacing
 \hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
 
-% Replace all bracketed prompts and remove instructions before submission.
-% Compile from this directory with: pdflatex final_report_template.tex
+% Draft: verify the explicitly marked placeholders before submission.
+% Compile from docs/: pdflatex final_report.tex (run twice for references).
 \newcommand{\todo}[1]{\textit{[To complete: #1]}}
 \newcommand{\figureplaceholder}[1]{%
-  \fbox{\parbox[c][1.4in][c]{0.85\linewidth}{\centering #1}}}
+  \fbox{\parbox[c][1.1in][c]{0.85\linewidth}{\centering #1}}}
 
 \title{CUDA-Accelerated Multi-Exposure Image Fusion}
 \author{Estella Xie \and Junhao Li}
@@ -24,157 +24,456 @@
 \maketitle
 
 \section*{Summary}
-% At most one paragraph; state actual results and hardware, not aspirations.
-\todo{Summarize the problem, implementations, principal quantitative
-results, deliverables, competition demonstration if applicable, and machines
-used. Keep this section to one paragraph.}
+We implemented a serial CPU reference and a CUDA implementation of
+multi-exposure image fusion, and investigated how execution order and memory
+management affect performance. On the Memorial scene at $484 \times 714$
+pixels and five pyramid levels, our original CUDA baseline on an NVIDIA RTX
+2080 achieved $8.21$--$9.29\times$ speedup over the serial reference on an
+Intel Core i7-9700 for three to nine exposures. In a separate 14-exposure
+comparison, two-pass incremental execution reduced peak requested GPU-buffer
+memory from 206.760 to 20.866 MiB, at a 12.0\% increase in wall time.
+We also implemented shared-memory tiling, kernel fusion, buffer reuse,
+stage-level synchronization, optional input caching, and a memory-budget
+planner. Deliverables include a command-line application, correctness tests,
+experiment scripts, and visual examples; \todo{confirm the parallelism
+competition demonstration and machines used}. Results are preliminary:
+additional scenes and a final end-to-end comparison remain to be collected.
 
 \section{Background}
 \subsection{Problem and Algorithm}
-\todo{Describe the inputs (including alignment assumptions), output, and
-purpose of exposure fusion. Explain quality weights, cross-exposure
-normalization, Gaussian and Laplacian pyramids, blending, and reconstruction.
-Cite the original algorithm~\cite{mertens2007}.}
+An exposure bracket contains photographs of the same scene taken at different
+exposure settings. A dark exposure may retain highlight details that are
+clipped in a bright exposure, while a bright exposure can reveal shadow
+detail. We follow the exposure-fusion approach of Mertens et
+al.~\cite{mertens2007} to combine the useful parts of these images without
+first reconstructing a radiance map. Inputs are one or more aligned,
+identically sized RGB images of a static scene; alignment and ghost removal
+are outside our implementation. The output is one fused RGB image.
 
-\begin{figure}[htbp]
+For exposure $i$ and pixel $p$, we compute contrast $C_i$, saturation $S_i$,
+and well-exposedness $E_i$. Contrast is the absolute four-neighbor Laplacian
+of grayscale intensity, saturation is the standard deviation of RGB
+channels, and well-exposedness favors channel values near 0.5. We form
+\begin{equation}
+  w_i(p)=C_i(p)S_i(p)E_i(p)+10^{-12}, \qquad
+  W_i(p)=\frac{w_i(p)}{\sum_j w_j(p)}.
+  \label{eq:weights}
+\end{equation}
+The denominator couples exposures at each pixel. Adding epsilon before
+normalization also provides equal weights when all unadjusted measures vanish.
+
+The algorithm blends at several spatial scales instead of combining raw
+pixels once. We construct a Gaussian pyramid $G^W_i$ of each normalized
+weight map and a Gaussian pyramid $G^I_i$ of each image. A Laplacian pyramid
+stores differences between adjacent image levels:
+\begin{equation}
+  L_{i,\ell} =
+  \begin{cases}
+    G^I_{i,\ell}-\operatorname{expand}(G^I_{i,\ell+1}),
+      & \ell<K-1,\\
+    G^I_{i,K-1}, & \ell=K-1.
+  \end{cases}
+\end{equation}
+At each level, we accumulate $B_\ell=\sum_i G^W_{i,\ell}L_{i,\ell}$,
+applying the scalar weight to each RGB channel. Reconstruction starts at the
+coarsest level with $F_{K-1}=B_{K-1}$ and proceeds toward full resolution:
+$F_\ell=B_\ell+\operatorname{expand}(F_{\ell+1})$.
+Figure~\ref{fig:pipeline} summarizes the complete workflow.
+
+\begin{figure}[!htbp]
   \centering
-  \figureplaceholder{Replace with an input-to-output pipeline diagram.}
-  \caption{Exposure-fusion pipeline. \todo{Explain the data flow and
-  dependencies shown.}}
+  \includegraphics[width=0.8\linewidth]{imgs/workflow.png}
+  \begin{singlespace}
+  \caption{Multi-exposure fusion workflow: quality weights are normalized
+  across exposures, image and weight pyramids are constructed, and weighted
+  Laplacian levels are blended and reconstructed from coarse to fine. The
+  Laplacian difference formula applies to non-coarsest levels; the coarsest
+  Laplacian level is the corresponding Gaussian level.}
+  \end{singlespace}
   \label{fig:pipeline}
 \end{figure}
 
+The Gaussian filter is separable, with five-tap kernel
+$[1,4,6,4,1]/16$. Reduction filters and samples even coordinates, rounding
+odd dimensions up; expansion targets the exact dimensions of the finer
+level. Neighborhood indices are reflected without repeating an edge. Input
+bytes are converted to \texttt{float32} in $[0,1]$ without linearizing RGB.
+Intermediate and comparison outputs remain unclipped; only display output is
+clamped and quantized.
+
 \subsection{Data Structures and Computational Work}
-\todo{Describe image and weight arrays, per-exposure pyramids, intermediate
-buffers, and the blended pyramid. Explain the operations on each and identify
-the expensive stages. Give relevant work or storage scaling in terms of image
-dimensions, exposure count, and pyramid depth.}
+Let $P=WH$ be the original number of pixels, $N$ the number of exposures,
+and $K$ the number of pyramid levels. Images contain three interleaved
+floating-point channels; weight maps contain one scalar per pixel. The
+resident implementation stores per-exposure Gaussian image and weight
+pyramids, image Laplacian pyramids, and a shared blended pyramid on the GPU.
+Intermediate buffers hold horizontal filter results and expanded images.
+Each level has approximately one quarter as many pixels as the preceding
+level, so $S=\sum_{\ell=0}^{K-1}P_\ell$ is approximately $4P/3$ for
+ordinary image sizes. With fixed-size filters, weight calculation and
+pyramid/blend work are $O(NS)$, and retained per-exposure pyramids require
+$O(NS)$ storage. Reconstruction costs $O(S)$. Small or odd dimensions change
+the exact level sizes and must be handled explicitly.
 
 \subsection{Parallelism and Dependencies}
-\todo{Explain pixel-level and exposure-level parallelism, spatial locality in
-neighborhood filters, SIMD/warp suitability, and potential divergence.
-Discuss cross-exposure weight normalization and sequential dependencies
-between pyramid levels; explain how shrinking levels affect parallelism.}
+Quality measures and most pyramid operations expose parallel work across
+pixels and exposures. Adjacent filter outputs reuse overlapping input
+neighborhoods, providing spatial locality; regular per-pixel operations
+also map naturally to SIMD-style execution within a CUDA warp. Boundary
+reflection and expansion's sample selection can introduce divergent paths,
+and small coarse levels provide fewer active threads.
+
+These operations are not independent across the entire pipeline.
+Normalization needs a sum over all exposures at each pixel before the
+normalized weights can be used. Successive Gaussian levels depend on their
+predecessors, and reconstruction depends on the next coarser result.
+Parallelism is therefore abundant within a level, but the level sequence and
+cross-image weight sum constrain scheduling.
 
 \section{Approach}
 \subsection{Implementation and Hardware}
-\todo{Describe the actual C++/CUDA implementations, libraries, tools, CPU
-and GPU models, and software versions. Identify existing code or libraries
-used and their sources; distinguish them from code written for the project.}
+We wrote the fusion implementation and serial reference in C++17 and the GPU
+kernels in CUDA; libpng handles PNG I/O. The input photographs come from the
+OpenCV HDR test dataset~\cite{opencvdata}; the fusion kernels are not calls to
+OpenCV. The milestone measurements used a Release build on GHC40 with an
+Intel Core i7-9700, NVIDIA RTX 2080, and CUDA 11.7. We use CUDA events for
+stage intervals, a host wall clock for complete fusion calls, and Nsight
+Systems for selected execution timelines. \todo{Confirm machine and software
+details for each later experiment from its manifest.}
 
 \subsection{Mapping to Parallel Hardware}
-\todo{Explain how pixels, images, and pyramid levels map to CUDA threads,
-warps, blocks, and kernels. Describe global/shared-memory use, data transfers,
-launch ordering, synchronization, and any CPU parallelism. State the actual
-launch configurations where relevant.}
+The CUDA backend stores exposure planes consecutively, with RGB values
+interleaved within each image. Ordinary one-dimensional kernels use 256
+threads per block and grid-stride loops to cover pixels or scalar channel
+elements. Weight calculation operates across exposure-pixel elements;
+normalization and blend kernels combine exposures at each pixel or channel.
+Independent blocks run across the GPU's multiprocessors, while threads in a
+warp execute the same kernel on nearby data.
+
+Gaussian reduction and expansion use separate horizontal and vertical
+passes, reading and writing device global memory. The experimental horizontal
+reduction tile assigns up to 64 output positions to a block of 128 threads,
+cooperatively loads a segment and halo into shared memory, and reuses the
+loaded values. The rest of the reduction remains a separate vertical pass.
+The host launches kernels in the default stream; launches within a stream
+retain their order. Fusion calls default to checked synchronization at
+stage or batch boundaries, with per-kernel synchronization available for
+debugging. Host--device copies and allocation operations can still block.
+The CPU reference is serial rather than a multithreaded CPU baseline.
 
 \begin{figure}[htbp]
   \centering
-  \figureplaceholder{Replace with a CPU/GPU mapping or memory-lifetime diagram.}
-  \caption{Implementation and hardware mapping. \todo{Explain the
-  components and their dependencies.}}
+  \figureplaceholder{Optional: add a resident-versus-batched GPU buffer
+  lifetime and thread-mapping diagram.}
+  \caption{Suggested implementation diagram: contrast per-exposure
+  resident pyramids with a reused batch and an accumulated output pyramid.}
   \label{fig:mapping}
 \end{figure}
 
 \subsection{Execution Strategies}
-\todo{Describe the resident and two-pass incremental/batched strategies,
-including the global weight-sum dependency, recomputation, transfers, buffer
-reuse, optional input caching, and memory-aware planning as actually
-implemented. Explain how the parallel algorithm differs from the serial
-reference and the resulting memory--runtime trade-offs.}
+In \emph{resident} execution, all exposures are uploaded, weights are
+normalized across the complete bracket, and image and weight pyramids remain
+on the device through blending. This avoids recomputing weights but makes
+per-exposure storage grow with $N$.
+
+\emph{Incremental} and \emph{batched} execution use two passes to respect
+Equation~\ref{eq:weights}. The first pass computes unnormalized weights in
+batches and accumulates their full-resolution sum. The second pass recomputes
+weights for each batch, divides by the complete sum, builds its pyramids, and
+adds its contributions to the blended pyramid. The same batch buffers are
+reused. A batch of one is incremental execution. For fixed dimensions and
+depth, exposure-dependent storage grows with batch size $B$, rather than
+$N$; the weight sum and accumulated output still require fixed storage.
+Without caching, inputs are uploaded in both passes. Optional input caching
+retains all uploaded RGB images for the second pass, but still recomputes
+weights, increasing GPU storage with $N$ to reduce transfers.
+
+The memory-aware planner estimates requested backend-buffer peaks and
+compares them with the smaller of the specified budget and currently free GPU
+memory. It chooses resident execution if the estimate fits; otherwise it
+chooses the largest estimated fitting batch, or reports an error if one
+exposure cannot fit. This is a feasibility policy, not a measured
+performance-optimal policy. Cached inputs are included when requested.
 
 \subsection{Optimization Process}
-\todo{Trace the initial implementation, measurements or profiles that exposed
-bottlenecks, each change, and its outcome. Discuss buffer reuse, neighborhood
-tiling, kernel fusion, and synchronization as applicable. Include approaches
-that did not help, how they were diagnosed, and whether the cause is measured
-or hypothetical. Refer to the relevant results in Section~\ref{sec:results}.}
+Our initial resident baseline allocated a horizontal reduction buffer for
+each Gaussian reduction and synchronized after every kernel. The milestone
+stage measurements identified Gaussian and Laplacian construction as large
+parts of the event interval, while a timeline exposed frequent
+synchronization. We first reused a sufficiently large reduction buffer across
+exposures and levels. Next, we evaluated two independent neighborhood
+changes: shared-memory tiling for horizontal reduction and fusion of
+vertical expansion with Laplacian subtraction. The fused operation writes
+the final difference directly, avoiding a full expanded-image temporary and a
+separate subtraction launch; horizontal expansion still occurs separately.
+
+Tiling did not improve the Gaussian interval on the two five-level cases
+measured. We diagnosed this as an empirical regression by comparing variants
+in the same session, and retained fusion as the better measured choice rather
+than assuming shared memory must help. Synchronization, tile-loading overhead,
+occupancy, cache behavior, and small workloads are possible explanations, but
+we have not isolated the cause with per-kernel counters. We then implemented
+two-pass execution to address resident memory growth, and changed fusion
+calls from per-kernel device synchronization to checked stage boundaries.
+Finally, input caching tested whether saving second-pass uploads could offset
+the cost of extra device memory. The measurements and caveats follow.
 
 \section{Results}
 \label{sec:results}
 \subsection{Experimental Setup and Methodology}
-\todo{Specify machines and software, datasets and provenance, image
-dimensions, exposure counts, pyramid depths, input selection, execution
-options, warmups, trials, summary statistics, and measurement tools. Define
-whether timing includes transfers, allocation, synchronization, and image
-I/O. State how GPU memory is measured and what it excludes. Provide enough
-detail to reproduce every comparison.}
+The milestone uses the $484 \times 714$ Memorial bracket from OpenCV, with
+1, 3, 5, and 9 exposures and pyramid depths 1--5; exposures are selected
+across sorted filenames. The milestone reports two warmups and ten measured
+trials per case. Later ablations use the same scene but different runs,
+configurations, and sometimes different trial protocols. They must not be
+treated as one simultaneous experiment. In particular, the synchronization
+ablation uses eight rotated rounds, each with three warmups and five measured
+trials, for three and nine exposures at five levels. The input-cache sweep
+uses nine rounds, three warmups and five trials per configuration, for 14
+exposures and five levels, with stage synchronization and fused neighborhoods.
+\todo{Verify and document the warmups, trial counts, source revisions, and
+device for the older saved comparison CSVs before submission.}
 
-\todo{Define each baseline precisely, including whether the CPU reference is
-single-threaded and which CUDA optimizations are enabled. Explain correctness
-checks, tolerances, and how maximum absolute error and RMSE are calculated.}
+The CPU baseline is the serial reference, not an optimized parallel CPU
+implementation. ``Original CUDA'' refers to the earlier separate-kernel
+resident baseline; in the neighborhood ablation, ``baseline'' means the
+same-run resident variant \emph{with} Gaussian scratch reuse but without
+tiling or expansion/subtraction fusion. Unless explicitly stated otherwise,
+incremental measurements use batch size one with input caching off.
 
-For a fixed workload, speedup is defined as
-\begin{equation}
-  \text{speedup} =
-  \frac{\text{baseline execution time}}{\text{comparison execution time}}.
-\end{equation}
-\todo{Adjust this definition if another performance metric is used; label all
-timing and memory units consistently.}
+Wall time is the median fusion-call time, including transfers, allocation,
+and cleanup but excluding image loading and saving. CUDA event intervals are
+stage measurements that can include GPU idle time; they are not sums of
+kernel runtimes. Requested GPU-buffer peaks exclude CUDA context and driver
+memory and other processes. Profiling runs are separate from timing runs.
+For a fixed workload, speedup is baseline wall time divided by comparison
+wall time. Maximum absolute error and RMSE compare floating-point CUDA
+output against the CPU reference over output channel values.
 
 \subsection{Correctness and Output Quality}
-\todo{Report numerical comparisons against the CPU reference and describe
-test inputs, boundary cases, and tolerances. Include representative input and
-output images if useful; visual quality and numerical correctness are
-separate claims.}
-
-\subsection{Performance and Scaling}
-\todo{Compare the CPU reference, CUDA baseline, and optimized variants on
-matching workloads. Report execution time and/or speedup for different image
-sizes, exposure counts, and pyramid depths where measured. Explain trends,
-variability, and any missing experiments.}
+The milestone reports a largest CUDA-versus-CPU maximum absolute error of
+$3.58\times10^{-7}$ and largest RMSE of $2.34\times10^{-8}$ across its
+tested cases, below the reported limits of $2\times10^{-5}$ and
+$2\times10^{-6}$, respectively. In the later five-level resident versus
+incremental comparison, the recorded maximum absolute errors and RMSEs
+match between modes for 3, 9, and 14 exposures. This does not imply
+bitwise equivalence for all possible inputs. The test suite also exercises
+synthetic cases, different execution modes, synchronization settings, and
+input-cache and budget configurations. \todo{Record the final GPU test run,
+mode coverage, tolerances, and intermediate-stage comparisons.}
 
 \begin{figure}[htbp]
   \centering
-  \figureplaceholder{Replace with a measured runtime or speedup graph.}
-  \caption{Performance across workloads. \todo{Specify the baseline,
-  configurations, units, and summary statistic.}}
-  \label{fig:performance}
+  \includegraphics[width=0.9\linewidth]{imgs/milestone-sample.png}
+  \caption{Representative Memorial input exposures and fused result from the
+  milestone. Visual inspection complements, but does not replace, numerical
+  comparisons.}
+  \label{fig:sample}
 \end{figure}
+
+\subsection{Performance and Scaling}
+Table~\ref{tab:baseline} reports the milestone CPU and original CUDA
+comparison. These are matched CPU/GPU measurements from the earlier baseline,
+not the final optimized pipeline. For this workload the GPU is a sound
+target relative to the serial CPU reference, but this comparison alone does
+not establish an advantage over a parallel CPU implementation.
 
 \begin{table}[htbp]
   \centering
-  \caption{Example comparison layout. \todo{Replace with measured values and
-  fully specify configurations and workload.}}
-  \label{tab:performance}
-  \begin{tabular}{lrrr}
+  \caption{Milestone Memorial results, five levels: serial CPU versus
+  original resident CUDA baseline. Median fusion-call wall time.}
+  \label{tab:baseline}
+  \begin{tabular}{rrrr}
     \toprule
-    Configuration & Time (ms) & Speedup & Peak buffers (MiB) \\
+    Exposures & CPU (ms) & CUDA (ms) & CPU/CUDA speedup \\
     \midrule
-    \todo{Baseline} & -- & -- & -- \\
-    \todo{Variant}  & -- & -- & -- \\
+    3 & 89.387 & 10.882 & $8.21\times$ \\
+    5 & 140.025 & 16.600 & $8.44\times$ \\
+    9 & 244.236 & 26.298 & $9.29\times$ \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\subsection{Optimization Ablations and Memory Trade-offs}
-\todo{Present controlled comparisons of individual and combined
-optimizations, including unsuccessful attempts. Compare resident,
-incremental, batched, and cached execution where measured; report peak
-memory, time, correctness, and planner decisions. Do not mix measurements
-from different runs without identifying the distinction.}
+The old run also showed anomalous depth scaling: one exposure rose from
+11.284 ms at one level to 111.919 ms at five levels. We do not interpret this
+as an algorithmic scaling law without repeated idle-machine measurements
+and timeline evidence.
 
 \begin{figure}[htbp]
   \centering
-  \figureplaceholder{Replace with a measured memory--runtime trade-off graph.}
-  \caption{Execution-strategy trade-offs. \todo{Specify workload, memory
-  metric, configurations, and measurement method.}}
+  \figureplaceholder{Add the final matched CPU, original CUDA, and optimized
+  CUDA runtime/speedup comparison across scenes and resolutions.}
+  \caption{Planned overall comparison. Specify execution mode, synchronization,
+  caching, neighborhood variant, workload, and timing statistic.}
+  \label{fig:performance}
+\end{figure}
+
+\subsection{Optimization Ablations and Memory Trade-offs}
+\paragraph{Scratch reuse.}
+For five levels and 3/9 exposures, Gaussian scratch reuse reduced allocation
+counts from 74 to 51 and from 146 to 75, respectively. Gaussian event
+intervals changed from 1.444 to 0.681 ms and from 1.875 to 1.635 ms; wall
+times changed from 10.882 to 9.779 ms and from 26.298 to 23.968 ms. These
+are comparisons against a previously saved baseline, so run-to-run
+variation is a limitation. Measured peak buffers remained 56.992 and
+138.684 MiB, respectively: reducing allocation count did not lower the
+peak lifetime of the dominant arrays.
+
+\paragraph{Tiling and fusion.}
+Table~\ref{tab:neighborhood} compares four variants in the same experiment.
+Tiling alone increased Gaussian interval by 0.088 ms for three exposures
+and 0.099 ms for nine. Fusion alone had the lowest wall time among these
+variants, reducing it by approximately 2.2\% and 4.3\% relative to the
+same-run baseline, and saving four allocations. Tiling plus fusion was
+slower than fusion alone. Recorded errors and peak memory were unchanged
+for these cases. We cannot generalize the tiling result beyond this input,
+resolution, and GPU.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Same-run neighborhood ablation, Memorial, five levels. All
+  variants include scratch reuse. Times are milliseconds.}
+  \label{tab:neighborhood}
+  \begin{tabular}{rlrrrr}
+    \toprule
+    $N$ & Variant & Gaussian & Laplacian & Wall & Allocations \\
+    \midrule
+    3 & Baseline & 0.680 & 0.918 & 9.246 & 51 \\
+    3 & Tiled & 0.768 & 0.916 & 9.312 & 51 \\
+    3 & Fused & 0.682 & 0.698 & 9.041 & 47 \\
+    3 & Tiled + fused & 0.767 & 0.679 & 9.091 & 47 \\
+    9 & Baseline & 1.627 & 2.164 & 21.958 & 75 \\
+    9 & Tiled & 1.726 & 2.081 & 21.813 & 75 \\
+    9 & Fused & 1.508 & 1.563 & 21.023 & 71 \\
+    9 & Tiled + fused & 1.728 & 1.566 & 21.277 & 71 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Resident versus incremental.}
+In a separate five-level experiment with fused neighborhoods and caching
+off, incremental execution held peak requested buffers to 20.866 MiB for
+all three exposure counts in Table~\ref{tab:incremental}. At 14 exposures
+this is an 89.9\% reduction, with a 12.0\% wall-time increase. Repeated
+uploads and weight calculation explain additional work in the algorithm,
+but their individual contributions to this wall-time difference have not
+been isolated.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Resident versus incremental, Memorial, five levels, fused
+  neighborhood, caching off. Peak means requested GPU buffers.}
+  \label{tab:incremental}
+  \begin{tabular}{rrrrr}
+    \toprule
+    $N$ & Resident ms & Incremental ms & Resident MiB & Incremental MiB \\
+    \midrule
+    3 & 9.009 & 9.211 & 56.992 & 20.866 \\
+    9 & 21.069 & 23.188 & 138.684 & 20.866 \\
+    14 & 31.275 & 35.031 & 206.760 & 20.866 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\linewidth]{../results/incremental-mode-fusion-result/incremental-comparison.png}
+  \caption{Resident and incremental execution trade-offs in the recorded
+  Memorial experiment. The comparison uses fused neighborhoods and reports
+  requested GPU-buffer memory, not total device consumption.}
   \label{fig:tradeoff}
 \end{figure}
 
+\paragraph{Batch size and planner.}
+A later 14-exposure sweep used 12 rounds, three warmups and five trials per
+configuration, stage synchronization, fused neighborhoods, and no cache.
+The median of per-round wall medians was 33.334 ms for batch 1, 33.315 ms
+for batch 2, 34.357 ms for batch 7, and 36.034 ms for batch 14; their peak
+buffer counts were 20.866, 33.166, 94.666, and 180.765 MiB, respectively.
+Resident measured 30.170 ms and 206.760 MiB in that sweep. Thus a larger
+batch was not automatically faster on this workload; batch 1 and 2 were
+very close and variation matters. In separate budget runs, the planner chose
+batch 1 at 25 MiB, batch 7 at 100 MiB, and resident at 256 MiB. These
+experiments illustrate feasibility rather than proving the selected plan is
+the fastest feasible plan.
+
+\paragraph{Input caching.}
+In a separate nine-round, 14-exposure sweep, the median of per-round wall
+medians for incremental execution was 34.713 ms without caching and
+28.772 ms with caching; peak buffers grew from 20.866 to 72.278 MiB. The
+reported median paired improvement was 17.19\%. In the same sweep resident
+was 31.220 ms and 206.760 MiB. This particular cached incremental result
+was faster than resident, but the small, single-scene experiment does not
+establish a general ranking. Cache experiments use a different run and
+should not be directly combined with Table~\ref{tab:incremental}.
+
+\paragraph{Synchronization.}
+Table~\ref{tab:sync} summarizes the rotated synchronization ablation. The
+reported improvement is the median of paired per-round percentage changes,
+not necessarily the percentage obtained by dividing the displayed medians.
+In separate single Nsight Systems profiles of three exposures, device-wide
+synchronization calls fell from 104 to zero when stage synchronization was
+enabled, with 6 resident or 7 incremental stream synchronization calls
+instead; kernel launches remained 104 and 129, respectively. Synchronization
+API time includes waiting for GPU work and profiling effects and therefore
+is not pure CPU overhead. Copies, allocation, numerical checks, and event
+waits can still block.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Kernel versus stage synchronization: Memorial, five levels.
+  Values are medians of eight per-round wall-time medians in milliseconds;
+  paired improvement is the median of per-round improvements.}
+  \label{tab:sync}
+  \begin{tabular}{rl lrrr}
+    \toprule
+    $N$ & Execution & Neighborhood & Kernel & Stage & Improvement \\
+    \midrule
+    3 & Resident & Baseline & 9.308 & 8.921 & 4.10\% \\
+    3 & Resident & Fused & 9.090 & 8.724 & 4.09\% \\
+    3 & Incremental & Baseline & 9.673 & 9.154 & 5.71\% \\
+    3 & Incremental & Fused & 9.520 & 9.083 & 4.58\% \\
+    9 & Resident & Baseline & 21.740 & 20.758 & 4.57\% \\
+    9 & Resident & Fused & 21.301 & 20.373 & 4.53\% \\
+    9 & Incremental & Baseline & 23.694 & 22.472 & 5.22\% \\
+    9 & Incremental & Fused & 23.374 & 22.172 & 5.10\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
 \subsection{Bottlenecks and Deeper Analysis}
-\todo{Break down execution into measured stages and report times and
-percentages where meaningful. Explain the timing boundaries and avoid summing
-overlapping intervals or treating synchronization API time as pure CPU
-overhead. Use profiling data to assess transfers, memory traffic,
-synchronization, launch overhead, occupancy, divergence, and limited
-parallelism where available; explicitly label speculation. Discuss remaining
-bottlenecks and whether the GPU was a sound target compared with the CPU.}
+For the original three-exposure, five-level baseline, the reported CUDA
+event pipeline interval was 3.715 ms. Gaussian construction took 1.444 ms
+and Laplacian construction 1.166 ms, together approximately 70\% of that
+interval; reconstruction took 0.690 ms. This motivated pyramid
+optimizations, but these stage medians should not be subtracted from the
+10.882 ms wall median to claim an exact transfer or allocation cost. Stage
+intervals and wall time have different scopes, and independently reported
+medians are not necessarily samples from the same trial.
+
+The synchronization and cache ablations provide evidence that execution
+policy matters as well as filter arithmetic. The cache experiment shows a
+wall-time reduction when second-pass uploads are avoided, but does not by
+itself isolate PCIe transfer time from other runtime effects. Likewise,
+shared-memory tiling's poorer Gaussian time does not establish whether
+bandwidth, divergence, occupancy, or synchronization caused the regression.
+\todo{Add matched Nsight Systems and Nsight Compute measurements for
+transfers, kernel launch/idle time, occupancy, and memory traffic; distinguish
+measured bottlenecks from hypotheses.}
 
 \subsection{Goals, Limitations, and Future Work}
-\todo{Compare delivered functionality and measurements with the original
-goals. Identify unachieved goals, limitations of the tested workloads and
-hardware, and concrete opportunities for improvement.}
+We have implemented the CPU and CUDA pipelines, compared tiling and kernel
+fusion, reused intermediates, implemented two-pass execution, and built a
+memory-budget feasibility planner. Stage synchronization and optional input
+caching extend the original design. The evidence currently covers one scene,
+one primary resolution, and one GPU family. Broader scenes and resolutions,
+complete combined-optimization ablations, final CPU-versus-optimized
+measurements, and validation of planner estimates remain necessary. The
+planner does not yet choose using a performance model, and asynchronous
+host--device transfer overlap with double buffering has not been evaluated.
+Future work should first complete those comparisons and correctness checks,
+then use profiling to decide whether transfer overlap or further
+level-specific kernel tuning is worthwhile.
 
 \begin{thebibliography}{9}
 \bibitem{mertens2007}
@@ -183,16 +482,38 @@ Tom Mertens, Jan Kautz, and Frank Van Reeth.
 \textit{Pacific Graphics}, 2007.
 \url{https://www.tommertens.com/old-academic/papers/exposure_fusion_reduced.pdf}
 
-% Add dataset, library, tool, and other relevant references here.
+\bibitem{opencvdata}
+OpenCV. ``HDR Exposure Test Images.'' OpenCV Extra repository.
+\url{https://github.com/opencv/opencv_extra/tree/4.x/testdata/cv/hdr/exposures}
+
+\bibitem{libpng}
+The libpng project. ``libpng: The Official PNG Reference Library.''
+\url{http://www.libpng.org/pub/png/libpng.html}
+
+\bibitem{nsys}
+NVIDIA. ``Nsight Systems User Guide.''
+\url{https://docs.nvidia.com/nsight-systems/UserGuide/index.html}
+
+\bibitem{ncu}
+NVIDIA. ``Nsight Compute CLI User Guide.''
+\url{https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html}
 \end{thebibliography}
 
 \section*{Work by Each Student and Distribution of Credit}
-% If preferred, include this section only in the Gradescope submission.
+The following is a draft based on project planning and recorded commits;
+both students should confirm the final attribution. This section may be
+included only in the Gradescope version if desired.
 \begin{itemize}
-  \item \textbf{Estella Xie:} \todo{List actual contributions.}
-  \item \textbf{Junhao Li:} \todo{List actual contributions.}
+  \item \textbf{Estella Xie:} Planned weight computation and normalization;
+  contributed Gaussian buffer reuse, neighborhood tiling and fusion,
+  incremental/batched execution, and memory-aware planning.
+  \todo{Confirm and complete actual contributions.}
+  \item \textbf{Junhao Li:} Contributed the CPU and CUDA baselines, project
+  documentation and experiment organization, stage-level synchronization,
+  input caching, and associated evaluation.
+  \todo{Confirm and complete actual contributions.}
 \end{itemize}
-\todo{State the agreed percentage of total credit for each student; the
-percentages should sum to 100\%.}
+\todo{Agree on the distribution of total credit; percentages must sum to
+100\%.}
 
 \end{document}
