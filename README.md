@@ -36,6 +36,11 @@ On Unix, build and run the CUDA backend in one command:
 ./scripts/run_cuda_sample.sh --output fused.png data/basic-test-3/
 ```
 
+For inputs from one `data/SCENE/` directory, omit `--output` to write
+`output/SCENE_fused.png`. Multiple files from that same directory are supported.
+Inputs from different scenes or outside `data/SCENE/` require an explicit output
+path. Existing outputs are overwritten.
+
 The script uses `build/cuda` by default. Set `CUDACXX`, `CUDAHOSTCXX`, or
 `FUSION_CUDA_BUILD_DIR` to override its compiler, host compiler, or build
 directory; use a fresh build directory when changing compilers. A CUDA request
