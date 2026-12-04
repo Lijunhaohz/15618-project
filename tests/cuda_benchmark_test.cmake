@@ -38,7 +38,7 @@ expect_error("Invalid value for --levels" --levels -1 "${input_dir}")
 expect_error("Missing value for --levels" "${input_dir}" --levels)
 expect_error("Unknown option" --bogus "${input_dir}")
 expect_error("Input directory contains no image files" "${empty_dir}")
-file(WRITE "${input_dir}/unsupported.jpg" "not an image")
+file(WRITE "${input_dir}/unsupported.gif" "not an image")
 expect_error("Unsupported image format" "${input_dir}")
 
 file(REMOVE_RECURSE "${input_dir}" "${empty_dir}")

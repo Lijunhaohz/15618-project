@@ -71,6 +71,11 @@ def select_exposures(files, count):
         files[round(i * (len(files) - 1) / (count - 1))] for i in range(count)]
 
 
+def dataset_files(directory):
+    return sorted(p for p in directory.iterdir()
+                  if p.suffix.lower() in ('.png', '.ppm', '.jpg', '.jpeg'))
+
+
 def capture(command, env=None):
     result = subprocess.run(list(map(str, command)), cwd=ROOT, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, env=env)
@@ -288,9 +293,9 @@ def main():
         directory = directory.resolve()
         if not directory.is_dir():
             parser.error(f'not a directory: {directory}')
-        files = sorted(p for p in directory.iterdir() if p.suffix.lower() in ('.png', '.ppm'))
+        files = dataset_files(directory)
         if not files:
-            parser.error(f'no PNG/PPM images: {directory}')
+            parser.error(f'no PNG/PPM/JPEG images: {directory}')
         scenes.append((directory, files))
     if args.baseline or args.compare_execution:
         if args.backend == 'cpu' or args.save_images or args.keep_raw:

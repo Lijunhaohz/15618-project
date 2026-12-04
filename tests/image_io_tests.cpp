@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,6 +11,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <jpeglib.h>
 
 namespace {
 
@@ -46,6 +49,47 @@ void write_bytes(const fs::path& path, const std::vector<unsigned char>& bytes) 
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     output.close();
     if (!output) throw std::runtime_error("Cannot write test fixture");
+}
+
+void write_jpeg(const fs::path& path, J_COLOR_SPACE color_space,
+                const std::vector<unsigned char>& color) {
+    FILE* output = std::fopen(path.string().c_str(), "wb");
+    if (!output) throw std::runtime_error("Cannot create JPEG fixture");
+    jpeg_compress_struct encoder{};
+    jpeg_error_mgr error{};
+    encoder.err = jpeg_std_error(&error);
+    jpeg_create_compress(&encoder);
+    jpeg_stdio_dest(&encoder, output);
+    encoder.image_width = 16;
+    encoder.image_height = 16;
+    encoder.input_components = static_cast<int>(color.size());
+    encoder.in_color_space = color_space;
+    jpeg_set_defaults(&encoder);
+    jpeg_set_quality(&encoder, 100, TRUE);
+    jpeg_start_compress(&encoder, TRUE);
+    std::vector<unsigned char> row;
+    for (int x = 0; x < 16; ++x) row.insert(row.end(), color.begin(), color.end());
+    while (encoder.next_scanline < encoder.image_height) {
+        JSAMPROW data = row.data();
+        jpeg_write_scanlines(&encoder, &data, 1);
+    }
+    jpeg_finish_compress(&encoder);
+    jpeg_destroy_compress(&encoder);
+    if (std::fclose(output) != 0) throw std::runtime_error("Cannot finish JPEG fixture");
+}
+
+bool matches_jpeg_color(const fusion::RgbImage& image, const std::vector<unsigned char>& color) {
+    if (image.width != 16 || image.height != 16 || image.pixels.size() != 16 * 16 * 3) {
+        std::cerr << "Unexpected JPEG dimensions\n";
+        return false;
+    }
+    for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+        if (std::abs(image.pixels[i] * 255.0f - color[i % 3]) > 3.0f) {
+            std::cerr << "Incorrect JPEG color at element " << i << '\n';
+            return false;
+        }
+    }
+    return true;
 }
 
 bool matches(const fusion::RgbImage& image, std::size_t width, std::size_t height,
@@ -127,6 +171,19 @@ int main(int argc, char* argv[]) {
     write_bytes(carriage_return, {'P','6',' ','1',' ','1',' ','2','5','5','\r', 10, 32, 255});
     ok &= matches(fusion::load_image(carriage_return.string()), 1, 1, {10, 32, 255});
 
+    const auto jpeg_path = files.file("fixture.jpg");
+    const auto jpeg_upper = files.file("fixture.JPEG");
+    const auto grayscale = files.file("gray.jpeg");
+    const auto cmyk = files.file("cmyk.jpg");
+    write_jpeg(jpeg_path, JCS_RGB, {30, 140, 220});
+    fs::copy_file(jpeg_path, jpeg_upper);
+    write_jpeg(grayscale, JCS_GRAYSCALE, {80});
+    write_jpeg(cmyk, JCS_CMYK, {20, 40, 60, 80});
+    ok &= matches_jpeg_color(fusion::load_image(jpeg_path.string()), {30, 140, 220});
+    ok &= matches_jpeg_color(fusion::load_image(jpeg_upper.string()), {30, 140, 220});
+    ok &= matches_jpeg_color(fusion::load_image(grayscale.string()), {80, 80, 80});
+    ok &= rejects<std::runtime_error>("CMYK JPEG", [&] { fusion::load_image(cmyk.string()); });
+
     const fusion::RgbImage input{2, 1, {-1.0f, 0.5f, 2.0f, 10.0f / 255.0f, 32.0f / 255.0f, 1.0f}};
     const std::vector<unsigned char> encoded{0, 128, 255, 10, 32, 255};
     const auto output_png = files.file("output.PNG");
@@ -145,7 +202,15 @@ int main(int argc, char* argv[]) {
     const auto wrong_max = files.file("wrong-max.ppm");
     write_bytes(wrong_max, {'P','6','\n','1',' ','1','\n','1','5','\n', 1, 2, 3});
     ok &= rejects<std::runtime_error>("unsupported PPM max", [&] { fusion::load_image(wrong_max.string()); });
-    ok &= rejects<std::invalid_argument>("unsupported extension", [&] { fusion::load_image("image.jpg"); });
+    const auto corrupt_jpeg = files.file("corrupt.jpg");
+    write_bytes(corrupt_jpeg, {0, 1, 2});
+    ok &= rejects<std::runtime_error>("corrupt JPEG", [&] { fusion::load_image(corrupt_jpeg.string()); });
+    const auto truncated_jpeg = files.file("truncated.jpg");
+    fs::copy_file(jpeg_path, truncated_jpeg);
+    fs::resize_file(truncated_jpeg, fs::file_size(truncated_jpeg) - 2);
+    ok &= rejects<std::runtime_error>("truncated JPEG", [&] { fusion::load_image(truncated_jpeg.string()); });
+    ok &= rejects<std::invalid_argument>("unsupported extension", [&] { fusion::load_image("image.gif"); });
+    ok &= rejects<std::invalid_argument>("JPEG output", [&] { fusion::save_image(jpeg_path.string(), input); });
     ok &= rejects<std::runtime_error>("missing input", [&] {
         fusion::load_image((files.directory / "missing.png").string());
     });

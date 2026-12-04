@@ -16,7 +16,7 @@ namespace {
 
 void print_help() {
     std::cout << "Usage: exposure_fusion --output FILE [--backend cpu|cuda] [--levels N] [--] INPUT...\n"
-              << "Fuse aligned 8-bit RGB PNG or P6 PPM images.\n"
+              << "Fuse aligned 8-bit PNG, P6 PPM, or JPEG images.\n"
               << "Inputs may be image files, directories, or a mixture of both.\n"
               << "  -o, --output FILE  Output PNG or PPM path (required)\n"
               << "  --backend NAME     cpu (default) or cuda\n"

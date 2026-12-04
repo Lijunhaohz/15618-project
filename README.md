@@ -22,7 +22,7 @@ See [Algorithm specification and inputs](docs/algorithm.md)
 
 ## Building and running
 
-Requirements: CMake, C99 and C++17 compilers, and libpng. CUDA execution also
+Requirements: CMake, C99 and C++17 compilers, libpng, and libjpeg. CUDA execution also
 requires the CUDA toolkit, a compatible host compiler, and an accessible GPU.
 From the project root, build and run the CPU backend:
 
@@ -43,8 +43,10 @@ fails explicitly if CUDA is unavailable, rather than falling back to CPU.
 The CPU script uses `build/cpu` by default, overridable with
 `FUSION_CPU_BUILD_DIR`.
 
-Inputs must be aligned, identically sized 8-bit RGB PNG or binary P6 PPM
-images. Files and directories can be mixed; directories are read
+Inputs must be aligned, identically sized 8-bit RGB PNG, binary P6 PPM, or
+8-bit JPEG images (RGB, YCbCr, or grayscale). JPEG is decoded to RGB; EXIF
+orientation and embedded color profiles are not applied, so prepare all
+exposures consistently beforehand. Files and directories can be mixed; directories are read
 non-recursively in filename order, ignoring `.md`, `.txt`, `.json`, `.csv`,
 and `.DS_Store` metadata. Other unsupported files and empty directories cause
 errors. Output is PNG or PPM; existing output is overwritten, so keep it

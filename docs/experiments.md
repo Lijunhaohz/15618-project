@@ -82,7 +82,9 @@ Both supplied directories show the Memorial scene. Add other scenes for
 broader visual evidence. To vary resolution, prepare separately resized brackets
 and pass their directories with `--dataset`; record identical preprocessing for
 every exposure. The script neither downloads nor resizes images. All inputs in
-a case must be aligned and match dimensions. Exposure selections span sorted
+a case must be aligned and match dimensions. PNG, PPM, JPG, and JPEG files are
+accepted. JPEG orientation and color profiles are not applied; prepare every
+exposure consistently. Exposure selections span sorted
 filenames; one-exposure tests use the middle file. Invalid depths fail explicitly.
 
 ## Optional input caching for two-pass execution

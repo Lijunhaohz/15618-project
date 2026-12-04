@@ -1,4 +1,5 @@
 #include "fusion/image_io.hpp"
+#include "jpeg_io.h"
 #include "png_io.h"
 
 #include <algorithm>
@@ -22,7 +23,7 @@ std::string extension(const std::string& path) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) {
         return static_cast<char>(std::tolower(ch));
     });
-    if (ext != ".png" && ext != ".ppm") {
+    if (ext != ".png" && ext != ".ppm" && ext != ".jpg" && ext != ".jpeg") {
         throw std::invalid_argument("Unsupported image format: " + path);
     }
     return ext;
@@ -96,13 +97,14 @@ RgbImage load_ppm(const std::string& path) {
     return image;
 }
 
-RgbImage load_png(const std::string& path) {
+RgbImage load_encoded_image(const std::string& path, bool jpeg) {
     unsigned char* raw = nullptr;
     std::size_t width = 0;
     std::size_t height = 0;
     char error[256] = {};
-    if (!fusion_read_png(path.c_str(), &raw, &width, &height, error, sizeof(error))) {
-        throw std::runtime_error("Cannot read PNG " + path + ": " + error);
+    const auto read = jpeg ? fusion_read_jpeg : fusion_read_png;
+    if (!read(path.c_str(), &raw, &width, &height, error, sizeof(error))) {
+        throw std::runtime_error(std::string("Cannot read ") + (jpeg ? "JPEG " : "PNG ") + path + ": " + error);
     }
     std::unique_ptr<unsigned char, decltype(&std::free)> bytes(raw, &std::free);
     const auto count = sample_count(width, height);
@@ -140,11 +142,16 @@ void save_ppm(const std::string& path, const RgbImage& image,
 }  // namespace
 
 RgbImage load_image(const std::string& path) {
-    return extension(path) == ".png" ? load_png(path) : load_ppm(path);
+    const auto ext = extension(path);
+    if (ext == ".ppm") return load_ppm(path);
+    return load_encoded_image(path, ext != ".png");
 }
 
 void save_image(const std::string& path, const RgbImage& image) {
     const auto ext = extension(path);
+    if (ext == ".jpg" || ext == ".jpeg") {
+        throw std::invalid_argument("Unsupported image output format: " + path);
+    }
     const auto bytes = encode(image);
     if (ext == ".ppm") {
         save_ppm(path, image, bytes);

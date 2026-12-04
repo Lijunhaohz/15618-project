@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import compare_cuda_sync
+import run_experiments
 
 spec = importlib.util.spec_from_file_location('profiling', ROOT / 'scripts/profiling.py')
 profiling = importlib.util.module_from_spec(spec)
@@ -19,6 +20,18 @@ spec.loader.exec_module(profiling)
 cuda_spec = importlib.util.spec_from_file_location('cuda_environment', ROOT / 'scripts/cuda_environment.py')
 cuda_environment = importlib.util.module_from_spec(cuda_spec)
 cuda_spec.loader.exec_module(cuda_environment)
+
+
+class DatasetTests(unittest.TestCase):
+    def test_jpeg_inputs_are_sorted_with_existing_formats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('04.JPEG', '02.jpg', '03.PNG', '01.ppm', 'notes.txt'):
+                (root / name).touch()
+            files = run_experiments.dataset_files(root)
+            self.assertEqual([p.name for p in files], ['01.ppm', '02.jpg', '03.PNG', '04.JPEG'])
+            self.assertEqual([p.name for p in run_experiments.select_exposures(files, 3)],
+                             ['01.ppm', '03.PNG', '04.JPEG'])
 
 
 class SyncComparisonTests(unittest.TestCase):

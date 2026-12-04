@@ -10,8 +10,9 @@
 
 namespace fusion {
 
-// Supports 8-bit RGB PNG and binary P6 PPM files.
+// Loads 8-bit RGB PNG, binary P6 PPM, and 8-bit RGB/YCbCr/grayscale JPEG.
 RgbImage load_image(const std::string& path);
+// Saves 8-bit RGB PNG or binary P6 PPM.
 void save_image(const std::string& path, const RgbImage& image);
 
 }  // namespace fusion

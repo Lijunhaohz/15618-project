@@ -6,6 +6,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(FUSION_ENABLE_CUDA "Build the CUDA backend" OFF)
 
 find_package(PNG REQUIRED)
+find_package(JPEG REQUIRED)
 
 if(FUSION_ENABLE_CUDA)
     enable_language(CUDA)
@@ -14,12 +15,13 @@ endif()
 add_library(fusion_core
     src/cpu_backend.cpp
     src/image_io.cpp
+    src/jpeg_io.c
     src/png_io.c
 )
 target_include_directories(fusion_core PUBLIC include)
 target_compile_features(fusion_core PUBLIC cxx_std_17)
 set_target_properties(fusion_core PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
-target_link_libraries(fusion_core PRIVATE PNG::PNG)
+target_link_libraries(fusion_core PRIVATE PNG::PNG JPEG::JPEG)
 
 if(FUSION_ENABLE_CUDA)
     target_sources(fusion_core PRIVATE src/cuda_backend.cu)
@@ -216,7 +218,7 @@ if(BUILD_TESTING)
     add_test(NAME cpu_fusion COMMAND cpu_fusion_tests)
 
     add_executable(image_io_tests tests/image_io_tests.cpp)
-    target_link_libraries(image_io_tests PRIVATE fusion_core)
+    target_link_libraries(image_io_tests PRIVATE fusion_core JPEG::JPEG)
     add_test(NAME image_io COMMAND image_io_tests)
     file(GLOB basic_test_images CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/data/basic-test-3/*.png")
