@@ -75,6 +75,10 @@ The estimate covers the GPU buffers allocated by the fusion code.
 Without a budget, the default is resident. Set `FUSION_CUDA_EXECUTION=auto`
 to plan using free GPU memory alone, or select `resident`, `incremental`,
 or `batched` explicitly. For `batched`, set `FUSION_CUDA_BATCH_SIZE`.
+Laplacian construction and accumulation are combined by default to reduce
+memory. This supports resident, incremental, batched and automatic execution;
+the planner accounts for the reduced memory. Set
+`FUSION_CUDA_FUSE_ACCUMULATION=off` to use the original path.
 To benchmark an automatic plan alongside both reference modes, pass
 `--compare-execution --memory-budget-mib 100` to `scripts/run_experiments.py`.
 
@@ -111,7 +115,9 @@ The default output is one PDF and one Markdown interpretation.
 
 ### Preliminary results
 
-Results for the default sample input, in milliseconds:
+Results for the default sample input, in milliseconds, recorded before fused
+Laplacian accumulation became the default (equivalent to
+`FUSION_CUDA_FUSE_ACCUMULATION=off`):
 
 | Measurement | Median | Min | Max |
 |---|---:|---:|---:|

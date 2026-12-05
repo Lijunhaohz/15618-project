@@ -1,5 +1,9 @@
 # CUDA Optimization Techniques
 
+Unless otherwise noted, the measurements below predate fused Laplacian
+accumulation and correspond to `FUSION_CUDA_FUSE_ACCUMULATION=off`. The current
+default is `on`.
+
 ## Reusing a temporary GPU buffer
 
 Building each Gaussian pyramid level takes two passes. The first pass writes to a temporary GPU buffer, and the second pass reads it. Before, each reduction created and freed its own buffer. Now we create one buffer and reuse it for all reductions. The filter math stays the same.
@@ -13,15 +17,13 @@ For the Memorial scene at five pyramid levels, the results were:
 
 Allocations decreased, while peak GPU buffer memory and the measured error stayed the same. The wall-time comparison uses a previously recorded baseline.
 
-## Sharing nearby pixels
+## Optimizing pyramid constrction
 
-The Gaussian filter reads nearby pixels. With tiling, a group of GPU threads loads a small row segment into shared memory so the threads can reuse the same pixels.
+We tested two independent optimizations to the pyramid stages. The Gaussian filter reads nearby pixels. With **tiling**, a group of GPU threads loads a small row segment into shared memory so the threads can reuse the same pixels.
 
-## Combining two GPU steps
+The Laplacian stage enlarges a smaller image and subtracts it from the larger image. Before, the GPU stored the enlarged image in a temporary buffer. With **fusion**, one kernel finishes the enlargement and subtracts each value right away.
 
-The Laplacian stage enlarges a smaller image and subtracts it from the larger image. Before, the GPU stored the enlarged image in a temporary buffer. Now one kernel finishes the enlargement and subtracts each value right away.
-
-The following five-level results compare variants from the same run. Their baseline already includes the temporary-buffer reuse described above.
+The following five-level results compare tiling, fusion, and both together in the same run. Their baseline already includes the temporary-buffer reuse described above.
 
 | Exposures | Variant | Gaussian stage (ms) | Laplacian stage (ms) | CUDA wall time (ms) | Wall speedup vs. same-run baseline | Allocations | Peak GPU buffers (MiB) |
 |---:|---|---:|---:|---:|---:|---:|---:|
@@ -44,8 +46,6 @@ The measured CUDA-versus-CPU errors were unchanged across the baseline and all v
 | 9 | 3.576279e-07 | 2.133411e-08 |
 
 Wall times are medians for the fusion call, including transfers but excluding image I/O. Stage times are CUDA event intervals and may include GPU idle time. These results cover one scene and resolution; the one-level cases in the source data do not perform pyramid reductions.
-
-Source data: [Gaussian buffer reuse](../results/gaussian-buffer-reuse-result/gaussian-reuse-20261129-132526.csv) and [neighborhood variants](../results/neighborhood-tiling-result/neighborhood-20261129-135718.csv).
 
 ## Incremental and batched CUDA execution
 
@@ -242,4 +242,21 @@ three-exposure resident baseline, stage synchronization was faster in seven
 of eight rounds, with paired changes ranging from -0.54% to 16.48%.
 Incremental remained slower than resident on these inputs despite the
 improvement.
+
+## Kernel Fusion: Laplacian construction and blending
+
+The Laplacian pyramid was previously stored in GPU buffers and read again during blending. Now, after horizontal expansion, one kernel finishes the vertical expansion, subtracts it from the finer level, multiplies by the weight, and accumulates the result into the blended pyramid. The coarsest level is blended directly from the Gaussian pyramid. This avoids storing the Laplacian pyramid; a temporary buffer is still used for horizontal expansion.
+
+The following results compare this change on the Memorial scene at five pyramid levels, using an RTX 2080, stage synchronization, and the fused neighborhood variant from stage 1. Input caching was off.
+
+| Exposures | Execution | CUDA wall time before / after (ms) | Peak GPU buffers before / after (MiB) | Peak reduction |
+|---:|---|---:|---:|---:|
+| 3 | Resident | 8.682 / 7.858 | 56.992 / 41.181 | 27.74% |
+| 9 | Resident | 20.800 / 18.540 | 138.684 / 91.252 | 34.20% |
+| 14 | Resident | 30.098 / 27.537 | 206.760 / 132.978 | 35.68% |
+| 3 | Incremental | 9.487 / 9.120 | 20.866 / 16.911 | 18.95% |
+| 9 | Incremental | 23.705 / 23.114 | 20.866 / 16.911 | 18.95% |
+| 14 | Incremental | 35.861 / 34.937 | 20.866 / 16.911 | 18.95% |
+
+Resident wall time decreased by 8.51–10.86% and incremental wall time by 2.49–3.86%. The resident implementation also reuses the horizontal temporary buffer within each level, so its improvement does not isolate kernel fusion alone. The maximum absolute CUDA-versus-CPU error was at most 3.58e-7 in both modes, and the before and after PNG files were identical for these inputs.
 

@@ -111,6 +111,23 @@ FUSION_CUDA_EXECUTION=incremental FUSION_CUDA_CACHE_INPUTS=on \
 For the recorded 14-exposure comparison and Nsight traces, see
 [input cache results](../results/input-cache-20261203/analysis.md).
 
+## Fused Laplacian accumulation
+
+Vertical expansion, Laplacian subtraction, weighting, and accumulation are
+combined by default in resident, incremental, batched, and auto execution.
+`FUSION_CUDA_FUSE_ACCUMULATION=on`, an empty value, or an unset variable enables
+the fused path; set it to `off` to use the original path. Resident execution avoids
+storing the per-exposure Laplacian pyramid; two-pass execution avoids the
+batch-sized Laplacian buffer. Both process exposures individually in this stage.
+The planner accounts for the removed buffers, so `auto` can select resident
+when the optimized resident plan fits. In profiling output, fused Laplacian and
+accumulation work is reported in the Laplacian stage, so stage timings are not
+directly comparable; compare total wall time. This option is separate from
+`FUSION_CUDA_NEIGHBORHOOD=fused`, which combines expansion with subtraction.
+See the Memorial measurements for
+[incremental](../results/fused-accumulation-result/analysis.md) and
+[resident](../results/fused-accumulation-result/resident.md) execution.
+
 ## Synchronization ablation
 
 The fusion call defaults to `FUSION_CUDA_SYNC=stage`: it checks launch errors

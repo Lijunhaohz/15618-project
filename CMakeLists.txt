@@ -161,18 +161,82 @@ if(BUILD_TESTING)
         add_executable(cuda_cache_budget_tests tests/cuda_cache_budget_tests.cpp)
         target_include_directories(cuda_cache_budget_tests PRIVATE src)
         target_link_libraries(cuda_cache_budget_tests PRIVATE fusion_core)
+        if(UNIX)
+            foreach(mode resident incremental auto)
+                foreach(setting unset empty)
+                    set(default_env "FUSION_CUDA_EXECUTION=${mode}" "FUSION_CUDA_CACHE_INPUTS=off")
+                    set(default_unset --unset=FUSION_CUDA_BATCH_SIZE)
+                    if(mode STREQUAL "auto")
+                        set(default_test_case default-fused-auto)
+                        list(APPEND default_env "FUSION_CUDA_MEMORY_BUDGET_MIB=2")
+                    else()
+                        set(default_test_case default-fused)
+                        list(APPEND default_unset --unset=FUSION_CUDA_MEMORY_BUDGET_MIB)
+                    endif()
+                    if(setting STREQUAL "unset")
+                        list(APPEND default_unset --unset=FUSION_CUDA_FUSE_ACCUMULATION)
+                    else()
+                        list(APPEND default_env "FUSION_CUDA_FUSE_ACCUMULATION=")
+                    endif()
+                    add_test(NAME cuda_fused_default_${mode}_${setting} COMMAND ${CMAKE_COMMAND} -E env
+                        ${default_unset} $<TARGET_FILE:cuda_cache_budget_tests> ${default_test_case})
+                    set_tests_properties(cuda_fused_default_${mode}_${setting} PROPERTIES ENVIRONMENT "${default_env}")
+                endforeach()
+            endforeach()
+            add_test(NAME cuda_fused_accumulation_memory COMMAND cuda_cache_budget_tests fused)
+            set_tests_properties(cuda_fused_accumulation_memory PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_FUSE_ACCUMULATION=off;FUSION_CUDA_CACHE_INPUTS=off")
+            add_test(NAME cuda_fused_accumulation_planner COMMAND cuda_cache_budget_tests fused-planner)
+            set_tests_properties(cuda_fused_accumulation_planner PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_MEMORY_BUDGET_MIB=1;FUSION_CUDA_FUSE_ACCUMULATION=off;FUSION_CUDA_CACHE_INPUTS=off")
+            add_test(NAME cuda_fused_resident_memory COMMAND cuda_cache_budget_tests resident-fused)
+            set_tests_properties(cuda_fused_resident_memory PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=resident;FUSION_CUDA_FUSE_ACCUMULATION=off")
+            add_test(NAME cuda_fused_resident_default COMMAND ${CMAKE_COMMAND} -E env
+                --unset=FUSION_CUDA_MEMORY_BUDGET_MIB --unset=FUSION_CUDA_BATCH_SIZE
+                $<TARGET_FILE:cuda_cache_budget_tests> resident-fused)
+            set_tests_properties(cuda_fused_resident_default PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=;FUSION_CUDA_FUSE_ACCUMULATION=off")
+            add_test(NAME cuda_fused_resident_planner COMMAND cuda_cache_budget_tests resident-fused-planner)
+            set_tests_properties(cuda_fused_resident_planner PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_MEMORY_BUDGET_MIB=2;FUSION_CUDA_FUSE_ACCUMULATION=off")
+            add_test(NAME cuda_fused_resident_budget COMMAND cuda_cache_budget_tests resident-fused-budget)
+            set_tests_properties(cuda_fused_resident_budget PROPERTIES ENVIRONMENT
+                "FUSION_CUDA_EXECUTION=resident;FUSION_CUDA_MEMORY_BUDGET_MIB=2;FUSION_CUDA_FUSE_ACCUMULATION=off")
+        endif()
+        foreach(mode incremental batched auto)
+            add_test(NAME cuda_fused_accumulation_${mode} COMMAND cuda_fusion_validation_tests)
+            set(fused_env "FUSION_CUDA_EXECUTION=${mode};FUSION_CUDA_FUSE_ACCUMULATION=on;FUSION_CUDA_SYNC=stage")
+            if(mode STREQUAL "batched")
+                list(APPEND fused_env "FUSION_CUDA_BATCH_SIZE=2" "FUSION_CUDA_CACHE_INPUTS=on"
+                     "FUSION_CUDA_NEIGHBORHOOD=tiled-fused")
+            endif()
+            set_tests_properties(cuda_fused_accumulation_${mode} PROPERTIES ENVIRONMENT "${fused_env}")
+        endforeach()
+        add_test(NAME cuda_fused_accumulation_kernel_sync COMMAND cuda_fusion_validation_tests)
+        set_tests_properties(cuda_fused_accumulation_kernel_sync PROPERTIES ENVIRONMENT
+            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_FUSE_ACCUMULATION=on;FUSION_CUDA_SYNC=kernel")
+        add_test(NAME cuda_fused_accumulation_invalid COMMAND cuda_cache_budget_tests invalid-fused)
+        set_tests_properties(cuda_fused_accumulation_invalid PROPERTIES ENVIRONMENT
+            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_FUSE_ACCUMULATION=invalid")
+        add_test(NAME cuda_fused_accumulation_resident COMMAND cuda_fusion_validation_tests)
+        set_tests_properties(cuda_fused_accumulation_resident PROPERTIES ENVIRONMENT
+            "FUSION_CUDA_EXECUTION=resident;FUSION_CUDA_FUSE_ACCUMULATION=on")
+        add_test(NAME cuda_fused_resident_tiled_kernel_sync COMMAND cuda_fusion_validation_tests)
+        set_tests_properties(cuda_fused_resident_tiled_kernel_sync PROPERTIES ENVIRONMENT
+            "FUSION_CUDA_EXECUTION=resident;FUSION_CUDA_FUSE_ACCUMULATION=on;FUSION_CUDA_NEIGHBORHOOD=tiled-fused;FUSION_CUDA_SYNC=kernel")
         add_test(NAME cuda_cache_budget_uncached COMMAND cuda_cache_budget_tests uncached)
         set_tests_properties(cuda_cache_budget_uncached PROPERTIES ENVIRONMENT
-            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_CACHE_INPUTS=off;FUSION_CUDA_MEMORY_BUDGET_MIB=1")
+            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_CACHE_INPUTS=off;FUSION_CUDA_MEMORY_BUDGET_MIB=1;FUSION_CUDA_FUSE_ACCUMULATION=off")
         add_test(NAME cuda_cache_budget_rejected COMMAND cuda_cache_budget_tests reject)
         set_tests_properties(cuda_cache_budget_rejected PROPERTIES ENVIRONMENT
-            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=1")
+            "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=1;FUSION_CUDA_FUSE_ACCUMULATION=off")
         add_test(NAME cuda_cache_budget_auto_rejected COMMAND cuda_cache_budget_tests reject)
         set_tests_properties(cuda_cache_budget_auto_rejected PROPERTIES ENVIRONMENT
-            "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=1")
+            "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=1;FUSION_CUDA_FUSE_ACCUMULATION=off")
         add_test(NAME cuda_cache_budget_auto COMMAND cuda_cache_budget_tests cached)
         set_tests_properties(cuda_cache_budget_auto PROPERTIES ENVIRONMENT
-            "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=2")
+            "FUSION_CUDA_EXECUTION=auto;FUSION_CUDA_CACHE_INPUTS=on;FUSION_CUDA_MEMORY_BUDGET_MIB=2;FUSION_CUDA_FUSE_ACCUMULATION=off")
         add_test(NAME cuda_cache_invalid_setting COMMAND cuda_cache_budget_tests invalid)
         set_tests_properties(cuda_cache_invalid_setting PROPERTIES ENVIRONMENT
             "FUSION_CUDA_EXECUTION=incremental;FUSION_CUDA_CACHE_INPUTS=invalid")

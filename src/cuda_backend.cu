@@ -259,6 +259,14 @@ bool cache_input_images() {
     throw std::invalid_argument("FUSION_CUDA_CACHE_INPUTS must be on or off");
 }
 
+bool fuse_laplacian_accumulation() {
+    const char* setting = std::getenv("FUSION_CUDA_FUSE_ACCUMULATION");
+    const std::string_view value = setting ? setting : "";
+    if (value.empty() || value == "on") return true;
+    if (value == "off") return false;
+    throw std::invalid_argument("FUSION_CUDA_FUSE_ACCUMULATION must be on or off");
+}
+
 std::optional<std::size_t> positive_environment_value(const char* name) {
     const char* setting = std::getenv(name);
     if (!setting) return std::nullopt;
@@ -320,10 +328,17 @@ public:
         }
     }
 
-    std::size_t resident(std::size_t exposures) const {
+    std::size_t resident(std::size_t exposures, bool fuse_accumulation) const {
         const auto gaussian = multiply(exposures, add(multiply(4, pyramid_pixels_), pixels_[0]));
         auto peak = add(gaussian, reduction_);
         auto live = gaussian;
+        if (fuse_accumulation) {
+            for (std::size_t level = 0; level < levels_; ++level) {
+                live = add(live, multiply(3, pixels_[level]));
+                peak = std::max(peak, add(live, expansion_[level]));
+            }
+            return bytes(std::max(peak, add(live, reconstruction_)));
+        }
         for (std::size_t level = 0; level < levels_; ++level) {
             live = add(live, multiply(exposures, multiply(3, pixels_[level])));
             const auto expanded = !fused_ && level + 1 < levels_ ? multiply(3, pixels_[level]) : 0;
@@ -332,9 +347,9 @@ public:
         return bytes(std::max(peak, add(add(live, multiply(3, pyramid_pixels_)), reconstruction_)));
     }
 
-    std::size_t batched(std::size_t batch, std::size_t image_exposures) const {
+    std::size_t batched(std::size_t batch, std::size_t image_exposures, bool fuse_accumulation) const {
         const auto blended = multiply(3, pyramid_pixels_);
-        const auto laplacian = levels_ > 1 ? multiply(3, pixels_[0]) : 0;
+        const auto laplacian = levels_ > 1 && !fuse_accumulation ? multiply(3, pixels_[0]) : 0;
         const auto per_exposure = add(add(multiply(4, pyramid_pixels_), pixels_[0]), laplacian);
         const auto fixed = add(add(blended, pixels_[0]), std::max(reduction_, expansion_[0]));
         const auto cached_images = multiply(multiply(3, pixels_[0]), image_exposures - batch);
@@ -362,10 +377,11 @@ private:
 };
 
 ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t levels,
-                             std::size_t exposures, bool fused, bool cache_inputs) {
+                             std::size_t exposures, bool fused, bool cache_inputs,
+                             bool fuse_accumulation) {
     const FusionMemoryEstimate estimate(width, height, levels, fused);
     const auto batched_estimate = [&](std::size_t batch) {
-        return estimate.batched(batch, cache_inputs ? exposures : batch);
+        return estimate.batched(batch, cache_inputs ? exposures : batch, fuse_accumulation);
     };
     const auto budget_mib = positive_environment_value("FUSION_CUDA_MEMORY_BUDGET_MIB");
     const auto batch_size = positive_environment_value("FUSION_CUDA_BATCH_SIZE");
@@ -381,7 +397,9 @@ ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t 
         throw std::invalid_argument("Batched execution requires FUSION_CUDA_BATCH_SIZE");
     }
     if (mode != "auto" && !budget_mib) {
-        if (mode == "resident") return {true, exposures, estimate.resident(exposures)};
+        if (mode == "resident") {
+            return {true, exposures, estimate.resident(exposures, fuse_accumulation)};
+        }
         const auto batch = std::min(batch_size.value_or(1), exposures);
         return {false, batch, batched_estimate(batch)};
     }
@@ -391,7 +409,7 @@ ExecutionPlan plan_execution(std::size_t width, std::size_t height, std::size_t 
     std::size_t available = 0, total = 0;
     check_cuda(cudaMemGetInfo(&available, &total), "query available CUDA memory");
     const auto limit = std::min(available, budget_bytes);
-    const auto resident_bytes = estimate.resident(exposures);
+    const auto resident_bytes = estimate.resident(exposures, fuse_accumulation);
     if ((mode == "auto" || mode == "resident") && resident_bytes <= limit) {
         return {true, exposures, resident_bytes};
     }
@@ -795,9 +813,53 @@ __global__ void accumulate_blend_kernel(const float* weights, const float* image
     }
 }
 
+__global__ void expand_accumulate_kernel(const float* horizontal, const float* fine,
+                                         const float* weights, float* blended,
+                                         std::size_t width, std::size_t height,
+                                         std::size_t coarse_height, int* invalid) {
+    const auto pixels = width * height;
+    const auto count = pixels * 3;
+    for (std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         p < count; p += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
+        const auto channel = p % 3;
+        const auto x = (p / 3) % width;
+        const auto y = p / (width * 3);
+        float expanded = 0.0f;
+        for (int offset = -2; offset <= 2; ++offset) {
+            const int delta = static_cast<int>(y % 2) - offset;
+            if (delta % 2 != 0) continue;
+            const auto sy = reflected_index(y / 2, delta / 2, coarse_height);
+            expanded += 2.0f * gaussian_coefficient(offset) * horizontal[(sy * width + x) * 3 + channel];
+        }
+        const float value = blended[p] + weights[p / 3] * (fine[p] - expanded);
+        if (!isfinite(value)) atomicExch(invalid, 1);
+        blended[p] = value;
+    }
+}
+
+void expand_accumulate_device(const float* coarse, std::size_t coarse_width, std::size_t coarse_height,
+                              const float* fine, const float* weights, float* blended,
+                              std::size_t width, std::size_t height, std::size_t exposures,
+                              float* scratch, int* invalid) {
+    const auto pixels = checked_product(width, height);
+    const auto rgb_count = checked_product(pixels, 3);
+    const auto coarse_rgb = checked_product(checked_product(coarse_width, coarse_height), 3);
+    const auto horizontal_count = checked_product(checked_product(width, coarse_height), 3);
+    for (std::size_t i = 0; i < exposures; ++i) {
+        expand_kernel<false><<<block_count(horizontal_count), threads_per_block>>>(
+            coarse + i * coarse_rgb, scratch, coarse_width, coarse_height,
+            width, coarse_height, 3, true, nullptr);
+        check_kernel("CUDA fused accumulation horizontal expansion kernel");
+        expand_accumulate_kernel<<<block_count(rgb_count), threads_per_block>>>(
+            scratch, fine + i * rgb_count, weights + i * pixels, blended,
+            width, height, coarse_height, invalid);
+        check_kernel("CUDA fused Laplacian accumulation kernel");
+    }
+}
+
 RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
                       std::size_t batch_size, bool tiled, bool fused, bool cache_inputs,
-                      detail::CudaStageTimings* timings) {
+                      bool fuse_accumulation, detail::CudaStageTimings* timings) {
     const auto width = images.front().width;
     const auto height = images.front().height;
     const auto pixels = checked_product(width, height);
@@ -895,7 +957,7 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
         const auto reduction_count = checked_product(half_rounded_up(width), height);
         const auto expansion_count = checked_product(width, half_rounded_up(height));
         filter_scratch.emplace(checked_product(std::max(reduction_count, expansion_count), 3));
-        laplacian.emplace(checked_product(rgb_count, batch_size));
+        if (!fuse_accumulation) laplacian.emplace(checked_product(rgb_count, batch_size));
     }
 
     // Pass two adds each batch's normalized exposures to the running blended pyramid.
@@ -935,6 +997,16 @@ RgbImage fuse_batched(const std::vector<RgbImage>& images, std::size_t levels,
             const auto level_rgb = level_pixels * 3;
             const auto* fine_image = level == 0 ? current_image : fine.pixels->get();
             const float* contribution = fine_image;
+            if (level + 1 < levels && fuse_accumulation) {
+                const auto& coarse = gaussian_images[level + 1];
+                measure(&detail::CudaStageTimings::laplacian_ms, [&] {
+                    expand_accumulate_device(coarse.pixels->get(), coarse.width, coarse.height,
+                                             fine_image, gaussian_weights[level].pixels->get(),
+                                             blended[level].pixels->get(), fine.width, fine.height,
+                                             count, filter_scratch->get(), invalid.get());
+                });
+                continue;
+            }
             if (level + 1 < levels) {
                 const auto& coarse = gaussian_images[level + 1];
                 measure(&detail::CudaStageTimings::laplacian_ms, [&] {
@@ -1336,20 +1408,20 @@ private:
         const bool tiled = variant == NeighborhoodVariant::tiled || variant == NeighborhoodVariant::tiled_fused;
         const bool fused = variant == NeighborhoodVariant::fused || variant == NeighborhoodVariant::tiled_fused;
         const bool cache_inputs = cache_input_images();
-        const auto plan = plan_execution(width, height, levels, exposures, fused, cache_inputs);
+        const bool fuse_accumulation = fuse_laplacian_accumulation();
+        const auto plan = plan_execution(width, height, levels, exposures, fused, cache_inputs, fuse_accumulation);
         if (timings) {
             timings->resident_execution = plan.resident;
             timings->execution_batch_size = plan.batch_size;
             timings->estimated_peak_bytes = plan.estimated_peak_bytes;
         }
-        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, cache_inputs, timings);
+        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, cache_inputs, fuse_accumulation, timings);
         const auto pixels = width * height;
         const auto weight_count = checked_product(pixels, exposures);
         const auto image_count = checked_product(weight_count, 3);
         std::unique_ptr<StageEvents> events;
         if (timings) events = std::make_unique<StageEvents>();
 
-        // All pyramid levels remain device-resident until reconstruction finishes.
         // Per-level buffers store exposure planes consecutively, with interleaved RGB.
         std::vector<DeviceLevel> gaussian_images, gaussian_weights, laplacian, blended;
         gaussian_images.reserve(levels);
@@ -1428,46 +1500,67 @@ private:
         if (reduction_scratch) reduction_scratch->release();
 
         if (events) events->record(3);
-        // The coarsest Laplacian level is the Gaussian level; finer levels subtract expansion.
-        for (std::size_t level = 0; level < levels; ++level) {
-            const auto& fine = gaussian_images[level];
-            const auto level_pixels = fine.width * fine.height;
-            const auto level_count = level_pixels * 3;
-            const auto total_count = checked_product(level_count, exposures);
-            auto current = std::make_unique<DeviceBuffer<float>>(total_count);
-            if (level + 1 == levels) {
-                check_cuda(cudaMemcpy(current->get(), fine.pixels->get(), total_count * sizeof(float),
-                                      cudaMemcpyDeviceToDevice), "copy CUDA coarsest image level");
-            } else {
+        if (fuse_accumulation) {
+            check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA non-finite flag");
+            for (std::size_t level = 0; level + 1 < levels; ++level) {
+                const auto& fine = gaussian_images[level];
                 const auto& coarse = gaussian_images[level + 1];
-                const auto coarse_count = coarse.width * coarse.height * 3;
-                std::optional<DeviceBuffer<float>> expanded;
-                if (!fused) expanded.emplace(level_count);
-                for (std::size_t i = 0; i < exposures; ++i) {
-                    const auto* coarse_input = coarse.pixels->get() + i * coarse_count;
-                    const auto* fine_input = fine.pixels->get() + i * level_count;
-                    auto* output = current->get() + i * level_count;
-                    if (fused) {
-                        expand_device(coarse_input, coarse.width, coarse.height,
-                                      output, fine.width, fine.height, fine_input);
-                    } else {
-                        expand_device(coarse_input, coarse.width, coarse.height,
-                                      expanded->get(), fine.width, fine.height);
-                        subtract_kernel<<<block_count(level_count), threads_per_block>>>(
-                            fine_input, expanded->get(), output, level_count);
-                        check_kernel("CUDA Laplacian subtraction kernel");
-                    }
-                }
-                if (expanded) expanded->release();
+                const auto level_count = checked_product(checked_product(fine.width, fine.height), 3);
+                auto output = std::make_unique<DeviceBuffer<float>>(level_count);
+                check_cuda(cudaMemset(output->get(), 0, level_count * sizeof(float)),
+                           "clear CUDA blended level");
+                DeviceBuffer<float> scratch(checked_product(checked_product(fine.width, coarse.height), 3));
+                expand_accumulate_device(coarse.pixels->get(), coarse.width, coarse.height,
+                                         fine.pixels->get(), gaussian_weights[level].pixels->get(),
+                                         output->get(), fine.width, fine.height, exposures,
+                                         scratch.get(), invalid.get());
+                scratch.release();
+                blended.push_back({fine.width, fine.height, std::move(output)});
             }
-            laplacian.push_back({fine.width, fine.height, std::move(current)});
+        } else {
+            // The coarsest Laplacian level is the Gaussian level; finer levels subtract expansion.
+            for (std::size_t level = 0; level < levels; ++level) {
+                const auto& fine = gaussian_images[level];
+                const auto level_pixels = fine.width * fine.height;
+                const auto level_count = level_pixels * 3;
+                const auto total_count = checked_product(level_count, exposures);
+                auto current = std::make_unique<DeviceBuffer<float>>(total_count);
+                if (level + 1 == levels) {
+                    check_cuda(cudaMemcpy(current->get(), fine.pixels->get(), total_count * sizeof(float),
+                                          cudaMemcpyDeviceToDevice), "copy CUDA coarsest image level");
+                } else {
+                    const auto& coarse = gaussian_images[level + 1];
+                    const auto coarse_count = coarse.width * coarse.height * 3;
+                    std::optional<DeviceBuffer<float>> expanded;
+                    if (!fused) expanded.emplace(level_count);
+                    for (std::size_t i = 0; i < exposures; ++i) {
+                        const auto* coarse_input = coarse.pixels->get() + i * coarse_count;
+                        const auto* fine_input = fine.pixels->get() + i * level_count;
+                        auto* output = current->get() + i * level_count;
+                        if (fused) {
+                            expand_device(coarse_input, coarse.width, coarse.height,
+                                          output, fine.width, fine.height, fine_input);
+                        } else {
+                            expand_device(coarse_input, coarse.width, coarse.height,
+                                          expanded->get(), fine.width, fine.height);
+                            subtract_kernel<<<block_count(level_count), threads_per_block>>>(
+                                fine_input, expanded->get(), output, level_count);
+                            check_kernel("CUDA Laplacian subtraction kernel");
+                        }
+                    }
+                    if (expanded) expanded->release();
+                }
+                laplacian.push_back({fine.width, fine.height, std::move(current)});
+            }
         }
 
         check_stage("CUDA Laplacian pyramid stage");
         if (events) events->record(4);
-        check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA non-finite flag");
-        for (std::size_t level = 0; level < levels; ++level) {
-            const auto& image = laplacian[level];
+        if (!fuse_accumulation) {
+            check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA non-finite flag");
+        }
+        for (std::size_t level = fuse_accumulation ? levels - 1 : 0; level < levels; ++level) {
+            const auto& image = fuse_accumulation ? gaussian_images[level] : laplacian[level];
             const auto level_pixels = image.width * image.height;
             const auto count = level_pixels * 3;
             auto output = std::make_unique<DeviceBuffer<float>>(count);
