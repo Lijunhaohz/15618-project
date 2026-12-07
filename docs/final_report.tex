@@ -13,8 +13,6 @@
 % Draft: verify the explicitly marked placeholders before submission.
 % Compile from docs/: pdflatex final_report.tex (run twice for references).
 \newcommand{\todo}[1]{\textit{[To complete: #1]}}
-\newcommand{\figureplaceholder}[1]{%
-  \fbox{\parbox[c][1.1in][c]{0.85\linewidth}{\centering #1}}}
 
 \title{CUDA-Accelerated Multi-Exposure Image Fusion}
 \author{Estella Xie \and Junhao Li}
@@ -27,17 +25,19 @@
 We implemented a serial CPU reference and a CUDA implementation of
 multi-exposure image fusion, and investigated how execution order and memory
 management affect performance. On the Memorial scene at $484 \times 714$
-pixels and five pyramid levels, our original CUDA baseline on an NVIDIA RTX
-2080 achieved $8.21$--$9.29\times$ speedup over the serial reference on an
-Intel Core i7-9700 for three to nine exposures. In a separate 14-exposure
+pixels and five pyramid levels, our final resident CUDA implementation on
+an NVIDIA RTX 2080 achieved $11.40$--$12.94\times$ speedup over the serial
+reference on an Intel Core i7-9700 for 3, 9, and 14 exposures. In a separate 14-exposure
 comparison, two-pass incremental execution reduced peak requested GPU-buffer
 memory from 206.760 to 20.866 MiB, at a 12.0\% increase in wall time.
 We also implemented shared-memory tiling, kernel fusion, buffer reuse,
 stage-level synchronization, optional input caching, and a memory-budget
 planner. Deliverables include a command-line application, correctness tests,
-experiment scripts, and visual examples; \todo{confirm the parallelism
-competition demonstration and machines used}. Results are preliminary:
-additional scenes and a final end-to-end comparison remain to be collected.
+experiment scripts, and visual examples. At the parallelism competition, we
+plan to demonstrate the command-line application, show the Memorial exposures
+alongside the fused output, and present the measured runtime and GPU-buffer
+memory trade-off between resident and incremental execution. The end-to-end
+comparison covers one scene and one resolution.
 
 \section{Background}
 \subsection{Problem and Algorithm}
@@ -136,10 +136,12 @@ We wrote the fusion implementation and serial reference in C++17 and the GPU
 kernels in CUDA; libpng handles PNG I/O. The input photographs come from the
 OpenCV HDR test dataset~\cite{opencvdata}; the fusion kernels are not calls to
 OpenCV. The milestone measurements used a Release build on GHC40 with an
-Intel Core i7-9700, NVIDIA RTX 2080, and CUDA 11.7. We use CUDA events for
-stage intervals, a host wall clock for complete fusion calls, and Nsight
-Systems for selected execution timelines. \todo{Confirm machine and software
-details for each later experiment from its manifest.}
+Intel Core i7-9700, NVIDIA RTX 2080, and CUDA 11.7. The synchronization,
+batch-size, and input-cache manifests identify the same GeForce RTX 2080 for
+all three experiments, with NVIDIA driver 550.67 and CUDA Toolkit 11.7
+(\texttt{nvcc} V11.7.99). The synchronization manifest also records an Intel
+Core i7-9700. We use CUDA events for stage intervals, a host wall clock for
+complete fusion calls, and Nsight Systems for selected execution timelines.
 
 \subsection{Mapping to Parallel Hardware}
 The CUDA backend stores exposure planes consecutively, with RGB values
@@ -161,15 +163,6 @@ stage or batch boundaries, with per-kernel synchronization available for
 debugging. Host--device copies and allocation operations can still block.
 The CPU reference is serial rather than a multithreaded CPU baseline.
 
-\begin{figure}[htbp]
-  \centering
-  \figureplaceholder{Optional: add a resident-versus-batched GPU buffer
-  lifetime and thread-mapping diagram.}
-  \caption{Suggested implementation diagram: contrast per-exposure
-  resident pyramids with a reused batch and an accumulated output pyramid.}
-  \label{fig:mapping}
-\end{figure}
-
 \subsection{Execution Strategies}
 In \emph{resident} execution, all exposures are uploaded, weights are
 normalized across the complete bracket, and image and weight pyramids remain
@@ -187,6 +180,16 @@ $N$; the weight sum and accumulated output still require fixed storage.
 Without caching, inputs are uploaded in both passes. Optional input caching
 retains all uploaded RGB images for the second pass, but still recomputes
 weights, increasing GPU storage with $N$ to reduce transfers.
+Figure~\ref{fig:mapping} shows the buffer lifetimes and thread mapping for
+the fused-accumulation path with input caching disabled.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{imgs/gpu-buffer-mapping.pdf}
+  \caption{Resident and batched GPU buffer lifetimes and CUDA thread mapping.
+  Bars show buffer lifetimes. Circular arrows mark storage reused across batches.}
+  \label{fig:mapping}
+\end{figure}
 
 The memory-aware planner estimates requested backend-buffer peaks and
 compares them with the smaller of the specified budget and currently free GPU
@@ -231,8 +234,6 @@ ablation uses eight rotated rounds, each with three warmups and five measured
 trials, for three and nine exposures at five levels. The input-cache sweep
 uses nine rounds, three warmups and five trials per configuration, for 14
 exposures and five levels, with stage synchronization and fused neighborhoods.
-\todo{Verify and document the warmups, trial counts, source revisions, and
-device for the older saved comparison CSVs before submission.}
 
 The CPU baseline is the serial reference, not an optimized parallel CPU
 implementation. ``Original CUDA'' refers to the earlier separate-kernel
@@ -256,11 +257,17 @@ $3.58\times10^{-7}$ and largest RMSE of $2.34\times10^{-8}$ across its
 tested cases, below the reported limits of $2\times10^{-5}$ and
 $2\times10^{-6}$, respectively. In the later five-level resident versus
 incremental comparison, the recorded maximum absolute errors and RMSEs
-match between modes for 3, 9, and 14 exposures. This does not imply
-bitwise equivalence for all possible inputs. The test suite also exercises
-synthetic cases, different execution modes, synchronization settings, and
-input-cache and budget configurations. \todo{Record the final GPU test run,
-mode coverage, tolerances, and intermediate-stage comparisons.}
+match between modes for 3, 9, and 14 exposures.
+
+The final CUDA-enabled build passed all 76 CTest tests on GHC40. The suite
+checks weight computation, pyramid construction, blending, and
+reconstruction, and exercises resident, incremental, and batched execution
+as well as synchronization, caching, and memory-budget settings. In a
+separate end-to-end comparison against the serial CPU reference, final
+resident CUDA gave a maximum absolute error of at most $3.58\times10^{-7}$
+and an RMSE of at most $2.37\times10^{-8}$ across the five-level Memorial
+cases with 3, 9, and 14 exposures. Both were below their respective
+tolerances of $2\times10^{-5}$ and $2\times10^{-6}$.
 
 \begin{figure}[htbp]
   \centering
@@ -272,11 +279,22 @@ mode coverage, tolerances, and intermediate-stage comparisons.}
 \end{figure}
 
 \subsection{Performance and Scaling}
-Table~\ref{tab:baseline} reports the milestone CPU and original CUDA
-comparison. These are matched CPU/GPU measurements from the earlier baseline,
-not the final optimized pipeline. For this workload the GPU is a sound
-target relative to the serial CPU reference, but this comparison alone does
-not establish an advantage over a parallel CPU implementation.
+Figure~\ref{fig:performance} reports the matched final CPU and optimized
+CUDA measurements on GHC40. For 3, 9, and 14 exposures, median serial CPU
+times were 89.075, 243.841, and 371.546 ms, while optimized resident CUDA
+took 7.812, 19.383, and 28.722 ms, yielding speedups of $11.40\times$,
+$12.58\times$, and $12.94\times$, respectively. Table~\ref{tab:baseline}
+gives the matched CPU and original CUDA measurements from the separate
+milestone run. The speedups use the serial CPU time from their respective
+runs. The common 3- and 9-exposure workloads allow a historical comparison,
+with run-to-run variation as a limitation. A parallel CPU baseline and
+scaling across scenes and resolutions remain open.
+
+Both CUDA runs used resident execution with input caching off. The milestone
+used per-kernel synchronization and separate neighborhood kernels. The final
+run used stage synchronization, the baseline neighborhood setting without
+shared-memory tiling, and fused Laplacian accumulation. Medians are from ten
+measured trials after two warmups per case.
 
 \begin{table}[htbp]
   \centering
@@ -299,12 +317,11 @@ The old run also showed anomalous depth scaling: one exposure rose from
 as an algorithmic scaling law without repeated idle-machine measurements
 and timeline evidence.
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
   \centering
-  \figureplaceholder{Add the final matched CPU, original CUDA, and optimized
-  CUDA runtime/speedup comparison across scenes and resolutions.}
-  \caption{Planned overall comparison. Specify execution mode, synchronization,
-  caching, neighborhood variant, workload, and timing statistic.}
+  \includegraphics[width=\linewidth]{imgs/final-performance.pdf}
+  \caption{Median runtime (log scale) and CUDA speedup on Memorial at
+  $484\times714$ pixels and five pyramid levels.}
   \label{fig:performance}
 \end{figure}
 
@@ -451,15 +468,21 @@ optimizations, but these stage medians should not be subtracted from the
 intervals and wall time have different scopes, and independently reported
 medians are not necessarily samples from the same trial.
 
-The synchronization and cache ablations provide evidence that execution
-policy matters as well as filter arithmetic. The cache experiment shows a
-wall-time reduction when second-pass uploads are avoided, but does not by
-itself isolate PCIe transfer time from other runtime effects. Likewise,
-shared-memory tiling's poorer Gaussian time does not establish whether
-bandwidth, divergence, occupancy, or synchronization caused the regression.
-\todo{Add matched Nsight Systems and Nsight Compute measurements for
-transfers, kernel launch/idle time, occupancy, and memory traffic; distinguish
-measured bottlenecks from hypotheses.}
+The three-exposure Nsight Systems traces recorded 104 resident and 129
+incremental kernel launches under either synchronization policy. Between
+the first and last traced GPU operations, time without a recorded kernel,
+copy, or memset fell from 3.40 to 2.61 ms for resident execution and from
+3.59 to 2.88 ms for incremental execution after switching to stage
+synchronization. Separate stage-synchronized traces recorded 12.44 MB of
+host-to-device copies in 1.17 ms for resident execution and 24.88 MB in
+2.45 ms for uncached incremental execution. These are single-profile GPU
+activity measurements.
+
+The cache ablation showed lower wall time when it avoided second-pass
+uploads. The time saved can also reflect other runtime effects. A separate
+milestone Nsight Compute profile recorded 86.1\% achieved occupancy and
+4.84 MB of DRAM traffic for the first Gaussian reduction launch in the
+three-exposure, five-level case.
 
 \subsection{Goals, Limitations, and Future Work}
 We have implemented the CPU and CUDA pipelines, compared tiling and kernel
@@ -467,8 +490,8 @@ fusion, reused intermediates, implemented two-pass execution, and built a
 memory-budget feasibility planner. Stage synchronization and optional input
 caching extend the original design. The evidence currently covers one scene,
 one primary resolution, and one GPU family. Broader scenes and resolutions,
-complete combined-optimization ablations, final CPU-versus-optimized
-measurements, and validation of planner estimates remain necessary. The
+complete combined-optimization ablations, a same-session rerun of the original
+CUDA baseline, and validation of planner estimates remain necessary. The
 planner does not yet choose using a performance model, and asynchronous
 host--device transfer overlap with double buffering has not been evaluated.
 Future work should first complete those comparisons and correctness checks,
@@ -499,21 +522,27 @@ NVIDIA. ``Nsight Compute CLI User Guide.''
 \url{https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html}
 \end{thebibliography}
 
+\newpage
 \section*{Work by Each Student and Distribution of Credit}
-The following is a draft based on project planning and recorded commits;
-both students should confirm the final attribution. This section may be
-included only in the Gradescope version if desired.
 \begin{itemize}
-  \item \textbf{Estella Xie:} Planned weight computation and normalization;
-  contributed Gaussian buffer reuse, neighborhood tiling and fusion,
-  incremental/batched execution, and memory-aware planning.
-  \todo{Confirm and complete actual contributions.}
-  \item \textbf{Junhao Li:} Contributed the CPU and CUDA baselines, project
-  documentation and experiment organization, stage-level synchronization,
-  input caching, and associated evaluation.
-  \todo{Confirm and complete actual contributions.}
+  \item \textbf{Estella Xie (50\%).} Helped design the quality-weight and
+  normalization stages. Implemented Gaussian scratch-buffer reuse,
+  shared-memory tiling, and fusion of vertical expansion with Laplacian
+  subtraction. Implemented two-pass incremental and batched execution and
+  the memory-budget planner. Extended the experiment driver for comparison
+  runs and evaluated scratch reuse, neighborhood variants, and the
+  runtime--memory trade-offs of incremental execution and budget-based
+  planning. Contributed to the project website and milestone write-up and
+  ran the final matched CPU/CUDA benchmark and validation on GHC40.
+  \item \textbf{Junhao Li (50\%).} Implemented the serial CPU reference
+  and original resident CUDA pipeline, including pyramid construction,
+  blending, and reconstruction. Built the command-line application,
+  added JPEG input support, and developed baseline correctness tests and
+  benchmarking and profiling tools. Implemented and evaluated stage-level
+  synchronization, optional GPU input caching, and fused Laplacian
+  accumulation. Ran the synchronization, batch-size, input-cache, and
+  fused-accumulation sweeps and contributed the algorithm specification,
+  project website, and milestone and final report drafts.
 \end{itemize}
-\todo{Agree on the distribution of total credit; percentages must sum to
-100\%.}
 
 \end{document}
