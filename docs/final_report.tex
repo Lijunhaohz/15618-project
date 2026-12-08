@@ -53,14 +53,14 @@ are outside our implementation. The output is one fused RGB image.
 For exposure $i$ and pixel $p$, we compute contrast $C_i$, saturation $S_i$,
 and well-exposedness $E_i$. Contrast is the absolute four-neighbor Laplacian
 of grayscale intensity, saturation is the standard deviation of RGB
-channels, and well-exposedness favors channel values near 0.5. We form
+channels, and well-exposedness favors channel values near 0.5. We then compute the normalized weight of 
+each pixel given the following formula:
 \begin{equation}
   w_i(p)=C_i(p)S_i(p)E_i(p)+10^{-12}, \qquad
   W_i(p)=\frac{w_i(p)}{\sum_j w_j(p)}.
   \label{eq:weights}
 \end{equation}
-The denominator couples exposures at each pixel. Adding epsilon before
-normalization also provides equal weights when all unadjusted measures vanish.
+The denominator couples exposures at each pixel. 
 
 The algorithm blends at several spatial scales instead of combining raw
 pixels once. We construct a Gaussian pyramid $G^W_i$ of each normalized
@@ -106,8 +106,10 @@ Let $P=WH$ be the original number of pixels, $N$ the number of exposures,
 and $K$ the number of pyramid levels. Images contain three interleaved
 floating-point channels; weight maps contain one scalar per pixel. The
 resident implementation stores per-exposure Gaussian image and weight
-pyramids, image Laplacian pyramids, and a shared blended pyramid on the GPU.
-Intermediate buffers hold horizontal filter results and expanded images.
+pyramids and a shared blended pyramid on the GPU. The original implementation
+also stored image Laplacian pyramids; the fused-accumulation path instead
+computes their contributions directly. Intermediate buffers hold horizontal
+filter results and, in the original path, expanded images.
 Each level has approximately one quarter as many pixels as the preceding
 level, so $S=\sum_{\ell=0}^{K-1}P_\ell$ is approximately $4P/3$ for
 ordinary image sizes. With fixed-size filters, weight calculation and
@@ -218,8 +220,13 @@ occupancy, cache behavior, and small workloads are possible explanations, but
 we have not isolated the cause with per-kernel counters. We then implemented
 two-pass execution to address resident memory growth, and changed fusion
 calls from per-kernel device synchronization to checked stage boundaries.
-Finally, input caching tested whether saving second-pass uploads could offset
-the cost of extra device memory. The measurements and caveats follow.
+Input caching tested whether saving second-pass uploads could offset the cost
+of extra device memory. Finally, fused Laplacian accumulation combines
+vertical expansion, subtraction, weighting, and accumulation, avoiding the
+per-exposure Laplacian pyramid in resident execution and the batch-sized
+Laplacian buffer in two-pass execution. Horizontal expansion still uses a
+scratch buffer, and the coarsest Gaussian level is blended directly. This
+optimization is enabled by default. The measurements and caveats follow.
 
 \section{Results}
 \label{sec:results}
@@ -234,6 +241,9 @@ ablation uses eight rotated rounds, each with three warmups and five measured
 trials, for three and nine exposures at five levels. The input-cache sweep
 uses nine rounds, three warmups and five trials per configuration, for 14
 exposures and five levels, with stage synchronization and fused neighborhoods.
+Except for the fused-accumulation ablation and the explicitly identified final
+CPU/CUDA comparison, the reported ablations predate fused accumulation and use
+the original Laplacian storage path.
 
 The CPU baseline is the serial reference, not an optimized parallel CPU
 implementation. ``Original CUDA'' refers to the earlier separate-kernel
@@ -366,6 +376,51 @@ resolution, and GPU.
     \bottomrule
   \end{tabular}
 \end{table}
+
+\paragraph{Fused Laplacian accumulation.}
+Table~\ref{tab:fused-accumulation} compares the original storage path with
+fused accumulation in separate resident and incremental experiments. Both
+use Memorial, five levels, stage synchronization, fused neighborhoods, and
+input caching off. For each configuration, three runs alternated the order
+off/on, on/off, and off/on; each run used two warmups and ten measured
+trials. The table shows the median across all 30 wall-time samples.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Fused Laplacian accumulation ablation on Memorial. Wall times are
+  in milliseconds; peaks are requested GPU buffers in MiB.}
+  \label{tab:fused-accumulation}
+  \begin{tabular}{rlrrrr}
+    \toprule
+    $N$ & Execution & Wall off & Wall on & Peak off & Peak on \\
+    \midrule
+    3  & Resident    & 8.682  & 7.858  & 56.992  & 41.181 \\
+    9  & Resident    & 20.800 & 18.540 & 138.684 & 91.252 \\
+    14 & Resident    & 30.098 & 27.537 & 206.760 & 132.978 \\
+    3  & Incremental & 9.487  & 9.120  & 20.866  & 16.911 \\
+    9  & Incremental & 23.705 & 23.114 & 20.866  & 16.911 \\
+    14 & Incremental & 35.861 & 34.937 & 20.866  & 16.911 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Resident peak buffers fell by 27.74--35.68\%, while incremental peak
+buffers fell by 18.95\%. Wall medians decreased by 8.51--10.86\% and
+2.49--3.86\%, respectively. The resident fused path also reuses horizontal
+scratch within each level, so its speedup cannot be attributed to kernel
+fusion alone. The nine-exposure resident baseline varied more between runs.
+Across these cases, maximum absolute CUDA-versus-CPU error was at most
+$3.58\times10^{-7}$ in both modes, and the generated PNGs were byte-identical
+between off and on for each input set.
+
+The fused vertical expansion, subtraction, and blending are charged to the
+Laplacian stage, so individual stage timings are not directly comparable to
+the original path. These results cover one scene, resolution, and GPU; the
+peak savings and performance can differ for other workloads. The detailed
+results are available in the
+\href{../results/fused-accumulation-result/resident.md}{resident} and
+\href{../results/fused-accumulation-result/analysis.md}{incremental}
+experiment reports.
 
 \paragraph{Resident versus incremental.}
 In a separate five-level experiment with fused neighborhoods and caching
