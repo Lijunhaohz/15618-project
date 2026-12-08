@@ -93,29 +93,38 @@ Figure~\ref{fig:pipeline} summarizes the complete workflow.
   \label{fig:pipeline}
 \end{figure}
 
-The Gaussian filter is separable, with five-tap kernel
-$[1,4,6,4,1]/16$. Reduction filters and samples even coordinates, rounding
-odd dimensions up; expansion targets the exact dimensions of the finer
-level. Neighborhood indices are reflected without repeating an edge. Input
-bytes are converted to \texttt{float32} in $[0,1]$ without linearizing RGB.
-Intermediate and comparison outputs remain unclipped; only display output is
-clamped and quantized.
+Input bytes are converted directly to \texttt{float32} values in $[0,1]$;
+RGB values are not linearized. To construct each coarser Gaussian level, we
+apply the separable five-tap filter $[1,4,6,4,1]/16$ horizontally and
+vertically, reflecting neighborhood indices at image boundaries without
+repeating the edge. We then retain samples at even coordinates, so each
+dimension is rounded up when the input size is odd. During reconstruction,
+expansion produces the exact dimensions of the corresponding finer level,
+keeping adjacent pyramid levels aligned. Intermediate values, including
+those used for CPU--CUDA comparisons, are left unclipped; clamping and
+quantization are applied only when producing display output.
 
 \subsection{Data Structures and Computational Work}
 Let $P=WH$ be the original number of pixels, $N$ the number of exposures,
 and $K$ the number of pyramid levels. Images contain three interleaved
-floating-point channels; weight maps contain one scalar per pixel. The
-resident implementation stores per-exposure Gaussian image and weight
-pyramids and a shared blended pyramid on the GPU. The original implementation
-also stored image Laplacian pyramids; the fused-accumulation path instead
-computes their contributions directly. Intermediate buffers hold horizontal
-filter results and, in the original path, expanded images.
-Each level has approximately one quarter as many pixels as the preceding
-level, so $S=\sum_{\ell=0}^{K-1}P_\ell$ is approximately $4P/3$ for
-ordinary image sizes. With fixed-size filters, weight calculation and
-pyramid/blend work are $O(NS)$, and retained per-exposure pyramids require
-$O(NS)$ storage. Reconstruction costs $O(S)$. Small or odd dimensions change
-the exact level sizes and must be handled explicitly.
+floating-point channels, while each weight map stores one scalar per pixel.
+In resident execution, the GPU retains a Gaussian image pyramid and a
+Gaussian weight pyramid for every exposure, together with a shared blended
+pyramid. The original implementation also retained a Laplacian pyramid for
+each image; fused accumulation instead computes each Laplacian contribution
+as it is blended, avoiding that additional per-exposure storage. Temporary
+buffers hold horizontal filter results and, in the original path, expanded
+images.
+
+This storage follows the pyramid's geometric decrease in size: each level
+has about one quarter as many pixels as the preceding one. Thus, for ordinary
+image dimensions, the total pixels across levels,
+$S=\sum_{\ell=0}^{K-1}P_\ell$, is approximately $4P/3$. With fixed-size
+filters, computing weights and constructing and blending the per-exposure
+pyramids therefore require $O(NS)$ work, while their retained storage is
+$O(NS)$. Reconstruction processes the shared blended pyramid once and costs
+$O(S)$. Odd or small dimensions affect the exact level sizes, but not these
+asymptotic bounds.
 
 \subsection{Parallelism and Dependencies}
 Quality measures and most pyramid operations expose parallel work across
@@ -135,15 +144,14 @@ cross-image weight sum constrain scheduling.
 \section{Approach}
 \subsection{Implementation and Hardware}
 We wrote the fusion implementation and serial reference in C++17 and the GPU
-kernels in CUDA; libpng handles PNG I/O. The input photographs come from the
-OpenCV HDR test dataset~\cite{opencvdata}; the fusion kernels are not calls to
-OpenCV. The milestone measurements used a Release build on GHC40 with an
-Intel Core i7-9700, NVIDIA RTX 2080, and CUDA 11.7. The synchronization,
-batch-size, and input-cache manifests identify the same GeForce RTX 2080 for
-all three experiments, with NVIDIA driver 550.67 and CUDA Toolkit 11.7
-(\texttt{nvcc} V11.7.99). The synchronization manifest also records an Intel
-Core i7-9700. We use CUDA events for stage intervals, a host wall clock for
-complete fusion calls, and Nsight Systems for selected execution timelines.
+kernels in CUDA; libpng handles PNG I/O. The project uses exposure sequences
+from both the OpenCV HDR test dataset~\cite{opencvdata} and the MEF-Net
+repository, which provides the Corridor sequence~\cite{mefnetdata}. We
+conducted the project experiments on the GHC machine, equipped with an Intel Core
+i7-9700 and an NVIDIA GeForce RTX 2080. The CUDA environment used NVIDIA
+driver 550.67 and CUDA Toolkit 11.7 (\texttt{nvcc} V11.7.99). We use CUDA
+events for stage intervals, a host wall clock for complete fusion calls, and
+Nsight Systems for selected execution timelines.
 
 \subsection{Mapping to Parallel Hardware}
 The CUDA backend stores exposure planes consecutively, with RGB values
@@ -165,20 +173,23 @@ stage or batch boundaries, with per-kernel synchronization available for
 debugging. Host--device copies and allocation operations can still block.
 The CPU reference is serial rather than a multithreaded CPU baseline.
 
-\subsection{Execution Strategies}
-In \emph{resident} execution, all exposures are uploaded, weights are
+\subsection{Execution Strategies: Memory-Aware Planning}
+The original CPU and CUDA baseline use \textbf{resident execution}, where all exposures are uploaded, weights are
 normalized across the complete bracket, and image and weight pyramids remain
 on the device through blending. This avoids recomputing weights but makes
-per-exposure storage grow with $N$.
+per-exposure storage grow with $N$. To support large $N$ within limited memory, we introduce 
+\textbf{incremental and batched execution strategies}.
 
-\emph{Incremental} and \emph{batched} execution use two passes to respect
-Equation~\ref{eq:weights}. The first pass computes unnormalized weights in
+\textbf{Incremental and batched execution} processes a subset of exposures at a time, 
+rather than all $N$ simultaneously. Incremental execution uses a batch size of one ($B=1$),
+ while batched execution allows larger batch sizes ($B>1$). 
+As the normalized weights depend on the complete sum, \textbf{two passes} are required to compute them correctly
+respecting Equation~\ref{eq:weights}. The first pass computes unnormalized weights in
 batches and accumulates their full-resolution sum. The second pass recomputes
 weights for each batch, divides by the complete sum, builds its pyramids, and
 adds its contributions to the blended pyramid. The same batch buffers are
-reused. A batch of one is incremental execution. For fixed dimensions and
-depth, exposure-dependent storage grows with batch size $B$, rather than
-$N$; the weight sum and accumulated output still require fixed storage.
+reused. For fixed dimensions and depth, exposure-dependent storage grows with batch size $B$, rather than
+$N$.
 Without caching, inputs are uploaded in both passes. Optional input caching
 retains all uploaded RGB images for the second pass, but still recomputes
 weights, increasing GPU storage with $N$ to reduce transfers.
@@ -197,36 +208,55 @@ The memory-aware planner estimates requested backend-buffer peaks and
 compares them with the smaller of the specified budget and currently free GPU
 memory. It chooses resident execution if the estimate fits; otherwise it
 chooses the largest estimated fitting batch, or reports an error if one
-exposure cannot fit. This is a feasibility policy, not a measured
-performance-optimal policy. Cached inputs are included when requested.
+exposure cannot fit. Cached inputs are included when requested.
 
 \subsection{Optimization Process}
-Our initial resident baseline allocated a horizontal reduction buffer for
-each Gaussian reduction and synchronized after every kernel. The milestone
-stage measurements identified Gaussian and Laplacian construction as large
-parts of the event interval, while a timeline exposed frequent
-synchronization. We first reused a sufficiently large reduction buffer across
-exposures and levels. Next, we evaluated two independent neighborhood
-changes: shared-memory tiling for horizontal reduction and fusion of
-vertical expansion with Laplacian subtraction. The fused operation writes
-the final difference directly, avoiding a full expanded-image temporary and a
-separate subtraction launch; horizontal expansion still occurs separately.
+We used stage timings and execution traces to decide where to focus rather
+than assuming that a theoretically attractive optimization would help. The
+initial profile identified Gaussian and Laplacian construction as major
+contributors to the GPU interval, while an Nsight Systems timeline exposed
+frequent device-wide synchronization. We then investigated allocation
+overhead, neighborhood data movement, Laplacian intermediates, and
+synchronization as distinct optimization opportunities.
 
-Tiling did not improve the Gaussian interval on the two five-level cases
-measured. We diagnosed this as an empirical regression by comparing variants
-in the same session, and retained fusion as the better measured choice rather
-than assuming shared memory must help. Synchronization, tile-loading overhead,
-occupancy, cache behavior, and small workloads are possible explanations, but
-we have not isolated the cause with per-kernel counters. We then implemented
-two-pass execution to address resident memory growth, and changed fusion
-calls from per-kernel device synchronization to checked stage boundaries.
-Input caching tested whether saving second-pass uploads could offset the cost
-of extra device memory. Finally, fused Laplacian accumulation combines
-vertical expansion, subtraction, weighting, and accumulation, avoiding the
-per-exposure Laplacian pyramid in resident execution and the batch-sized
-Laplacian buffer in two-pass execution. Horizontal expansion still uses a
-scratch buffer, and the coarsest Gaussian level is blended directly. This
-optimization is enabled by default. The measurements and caveats follow.
+\paragraph{GPU buffer reuse.}
+The resident baseline allocated a horizontal reduction buffer for each
+Gaussian reduction. Because these temporary buffers are needed sequentially,
+we changed the implementation to reuse a sufficiently large buffer across
+exposures and pyramid levels. This reduces calls to both \texttt{cudaMalloc}
+and \texttt{cudaFree} without changing the computation. The measured effects
+are reported in the \hyperref[par:gpu-buffer-reuse]{GPU buffer reuse results}.
+
+\paragraph{Shared-memory tiling and Laplacian execution.}
+The overlapping neighborhoods in Gaussian reduction suggested that a tile
+in shared memory might reduce repeated global-memory reads. We implemented a
+tile that cooperatively loads a horizontal segment and its halo, but this
+approach did not improve the tested Gaussian workloads; we therefore did not
+treat shared-memory reuse as an automatic win. In parallel, we targeted the
+Laplacian stage by combining vertical expansion with subtraction, writing
+the difference directly instead of materializing an expanded image and
+launching a separate subtraction kernel. The comparisons are reported in
+the \hyperref[par:tiling-fusion-results]{tiling and fusion results}.
+
+\paragraph{Kernel fusion.}
+The expansion--subtraction change removed one intermediate, but the
+per-exposure Laplacian contributions still had to be retained for blending.
+We extended that local optimization by fusing vertical expansion,
+subtraction, weighting, and accumulation into one operation. This avoids
+storing a per-exposure Laplacian pyramid in resident execution and a
+batch-sized Laplacian buffer in incremental execution. Horizontal expansion
+still uses a scratch buffer, and the coarsest Gaussian level is blended
+directly. Its measured effects are reported in the
+\hyperref[par:fused-accumulation-results]{fused Laplacian accumulation
+results}.
+
+\paragraph{Synchronization reduction.}
+The execution trace showed synchronization after each kernel even though
+launches in the default stream already execute in order. We moved checked
+synchronization to stage or batch boundaries to avoid unnecessary device-wide
+waits. Copies, allocations, numerical checks, and event waits can still
+block. The measured effects are reported in the
+\hyperref[par:synchronization-results]{synchronization results}.
 
 \section{Results}
 \label{sec:results}
@@ -336,7 +366,7 @@ and timeline evidence.
 \end{figure}
 
 \subsection{Optimization Ablations and Memory Trade-offs}
-\paragraph{Scratch reuse.}
+\paragraph{GPU buffer reuse.}\label{par:gpu-buffer-reuse}
 For five levels and 3/9 exposures, Gaussian scratch reuse reduced allocation
 counts from 74 to 51 and from 146 to 75, respectively. Gaussian event
 intervals changed from 1.444 to 0.681 ms and from 1.875 to 1.635 ms; wall
@@ -346,7 +376,7 @@ variation is a limitation. Measured peak buffers remained 56.992 and
 138.684 MiB, respectively: reducing allocation count did not lower the
 peak lifetime of the dominant arrays.
 
-\paragraph{Tiling and fusion.}
+\paragraph{Tiling and fusion.}\label{par:tiling-fusion-results}
 Table~\ref{tab:neighborhood} compares four variants in the same experiment.
 Tiling alone increased Gaussian interval by 0.088 ms for three exposures
 and 0.099 ms for nine. Fusion alone had the lowest wall time among these
@@ -377,7 +407,7 @@ resolution, and GPU.
   \end{tabular}
 \end{table}
 
-\paragraph{Fused Laplacian accumulation.}
+\paragraph{Fused Laplacian accumulation.}\label{par:fused-accumulation-results}
 Table~\ref{tab:fused-accumulation} compares the original storage path with
 fused accumulation in separate resident and incremental experiments. Both
 use Memorial, five levels, stage synchronization, fused neighborhoods, and
@@ -479,7 +509,7 @@ was faster than resident, but the small, single-scene experiment does not
 establish a general ranking. Cache experiments use a different run and
 should not be directly combined with Table~\ref{tab:incremental}.
 
-\paragraph{Synchronization.}
+\paragraph{Synchronization.}\label{par:synchronization-results}
 Table~\ref{tab:sync} summarizes the rotated synchronization ablation. The
 reported improvement is the median of paired per-round percentage changes,
 not necessarily the percentage obtained by dividing the displayed medians.
@@ -563,6 +593,12 @@ Tom Mertens, Jan Kautz, and Frank Van Reeth.
 \bibitem{opencvdata}
 OpenCV. ``HDR Exposure Test Images.'' OpenCV Extra repository.
 \url{https://github.com/opencv/opencv_extra/tree/4.x/testdata/cv/hdr/exposures}
+
+\bibitem{mefnetdata}
+Ma, Kede, et al. ``Deep Guided Learning for Fast Multi-Exposure Image Fusion
+(MEF-Net).'' Official implementation repository; includes the Corridor
+exposure sequence.
+\url{https://github.com/makedede/MEFNet/tree/master}
 
 \bibitem{libpng}
 The libpng project. ``libpng: The Official PNG Reference Library.''
