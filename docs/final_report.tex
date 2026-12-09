@@ -621,37 +621,83 @@ the measured cases. Incremental execution offers
 time--memory trade-offs rather than a single universally fastest mode.
 
 \subsection{Bottlenecks and Deeper Analysis}
-The original resident CUDA baseline reveals why we focused on the pyramid.
-For three Memorial exposures at five levels, the reported pipeline event
-interval was 3.715 ms. Relative to that interval, the independently reported
-Gaussian and Laplacian stage medians were approximately 39\% and 31\%,
-respectively, while reconstruction was approximately 19\%. These are
-approximate ratios of medians, not a per-trial breakdown or percentages of
-wall time. CUDA event intervals may include GPU idle time; they cannot be
-subtracted from the 10.882 ms wall median to isolate transfer or allocation
-costs. The subsequent reuse and fusion results show that these stages offered
-room for improvement, although the measurements do not identify a single
-dominant hardware bottleneck.
+To investigate the final implementation, we measured resident execution and
+incremental execution with input caching off and on for the three- and
+largest-exposure cases in Section~3.3. All use five levels, stage
+synchronization, fused neighborhoods and fused accumulation. Three rounds
+rotate the configuration order; each has two warmups and five measured
+trials. Table~\ref{tab:bottleneck-cache} reports medians of the 15
+uninstrumented wall samples, and the median of the three per-round paired
+cache improvements. These are separate runs from Section~3.3.
 
-Synchronization also matters. In separate three-exposure Nsight Systems
-profiles, both policies launched the same number of kernels, but changing
-to stage synchronization reduced intervals with no recorded GPU activity
-from 3.40 to 2.61 ms for resident execution and from 3.59 to 2.88 ms for
-incremental execution. The independently timed ablation in
-Table~\ref{tab:sync} also shows lower wall times. These observations support
-reducing synchronization, but the single traces do not establish that all
-idle time was caused by synchronization.
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Final incremental execution with input caching off and on. Wall
+  time is in ms; peak is tracked GPU buffers in MiB. Improvement is the
+  median paired per-round wall-time reduction.}
+  \label{tab:bottleneck-cache}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    Workload & Wall off & Wall on & Peak off & Peak on & Improvement \\
+    \midrule
+    Memorial, 3  & 9.93   & 8.06   & 16.91  & 24.82  & 19.8\% \\
+    Memorial, 16 & 40.23  & 32.24  & 16.91  & 76.23  & 19.5\% \\
+    Corridor, 3  & 157.07 & 138.27 & 307.78 & 451.78 & 11.9\% \\
+    Corridor, 7  & 317.20 & 258.36 & 307.78 & 739.78 & 17.1\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
-The memory-saving execution path introduces another trade-off. Separate
-stage-synchronized profiles recorded twice as much host-to-device data for
-uncached incremental execution as for resident execution, and the caching
-ablation reduced wall time when it avoided the second upload. This is
-consistent with transfer overhead contributing to the incremental penalty,
-but neither experiment isolates its contribution from recomputation and
-other runtime effects. A milestone Nsight Compute profile recorded 86.1\%
-achieved occupancy and 4.84 MB of DRAM traffic for one Gaussian reduction
-launch; those figures alone do not establish whether the full pipeline is
-memory-bound, compute-bound, or limited by divergence.
+\paragraph{Transfers and synchronization.}
+Caching improved all three paired rounds for each workload, but increased the
+buffer peak. In separate single Nsight Systems traces of seven Corridor
+exposures, uncached incremental execution uploaded 1,056.96 MB in 122.12 ms,
+while caching uploaded 528.48 MB in 53.71 ms. These are summed GPU copy
+durations, not uninstrumented wall times; the traces also include profiler
+overhead. Both paths still recompute weights, so the intervention supports a
+transfer contribution but does not isolate a pure PCIe cost or explain the
+entire resident--incremental difference.
+For the same Corridor workload, the separate resident trace recorded
+528.48 MB of uploads in 53.25 ms and 30.39 ms of summed kernel durations.
+The resident uninstrumented wall median in this experiment was 255.10 ms;
+the instrumented trace times do not form an exact breakdown of that median.
+
+We also repeated the synchronization ablation on the final fused-accumulation
+build with caching off. For three and 14 Memorial exposures, eight rotated
+rounds with three trials each gave median paired improvements from per-kernel
+to stage synchronization of 4.25\% and 6.16\%, respectively, in resident
+mode, and 3.83\% and 4.67\% in incremental mode. Some individual rounds went
+in the opposite direction. Thus synchronization overhead affects performance,
+but its contribution varies and cannot be equated with all GPU idle time.
+
+\paragraph{Kernel work and parallelism.}
+In single resident timelines for 16 Memorial and seven Corridor exposures,
+reduction, expansion, and fused expansion--accumulation together accounted
+for 86.3\% and 81.3\%, respectively, of summed GPU kernel durations. These
+are shares of kernel time, not of end-to-end wall time. Dependencies between
+pyramid levels and the weight sum constrain scheduling even though each
+level exposes pixel parallelism.
+
+Nsight Compute profiles of selected resident launches show that this
+parallelism changes with level size. For Memorial, one reduction launch at a
+fine level used 2,025 blocks and achieved 86.1\% active-warps occupancy;
+its coarse-level counterpart used 33 blocks and achieved 24.3\%. The
+corresponding Corridor launches used 36,864 and 576 blocks, with 87.4\%
+and 83.7\% occupancy. These individual, replayed launches suggest that
+coarse levels can underutilize the GPU for the smaller image, but do not
+measure the performance cost of the dependencies themselves.
+
+For the same fine-level reduction launches, DRAM throughput was 53.1\% and
+61.3\% of measured peak for Memorial and Corridor; fused accumulation reached
+63.3\% and 71.2\%. These figures suggest substantial memory traffic, but
+alone do not prove that the kernels or pipeline are memory-bound. The
+selected launches executed approximately 30--32 threads per warp instruction;
+this is not a direct measurement of branch divergence. We therefore cannot
+determine whether divergence, memory bandwidth, or computation is the
+dominant remaining kernel bottleneck without additional controlled tests.
+The detailed samples, traces, and counter scope are documented in the
+\href{../results/bottleneck-analysis/README.md}{bottleneck experiment record}.
 
 \subsection{Goals, Limitations, and Future Work}
 The project achieved its main implementation goals: a CUDA pipeline that
