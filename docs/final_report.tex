@@ -36,8 +36,9 @@ planner. Deliverables include a command-line application, correctness tests,
 experiment scripts, and visual examples. At the parallelism competition, we
 plan to demonstrate the command-line application, show the Memorial exposures
 alongside the fused output, and present the measured runtime and GPU-buffer
-memory trade-off between resident and incremental execution. The end-to-end
-comparison covers one scene and one resolution.
+memory trade-off between resident and incremental execution. The final-stage
+performance comparison also covers Memorial and Corridor at two resolutions,
+although all measurements use one GPU.
 
 \section{Background}
 \subsection{Problem and Algorithm}
@@ -80,7 +81,7 @@ coarsest level with $F_{K-1}=B_{K-1}$ and proceeds toward full resolution:
 $F_\ell=B_\ell+\operatorname{expand}(F_{\ell+1})$.
 Figure~\ref{fig:pipeline} summarizes the complete workflow.
 
-\begin{figure}[!htbp]
+\begin{figure}[h]
   \centering
   \includegraphics[width=0.8\linewidth]{imgs/workflow.png}
   \begin{singlespace}
@@ -196,7 +197,7 @@ weights, increasing GPU storage with $N$ to reduce transfers.
 Figure~\ref{fig:mapping} shows the buffer lifetimes and thread mapping for
 the fused-accumulation path with input caching disabled.
 
-\begin{figure}[!htbp]
+\begin{figure}[h]
   \centering
   \includegraphics[width=\linewidth]{imgs/gpu-buffer-mapping.pdf}
   \caption{Resident and batched GPU buffer lifetimes and CUDA thread mapping.
@@ -239,8 +240,8 @@ launching a separate subtraction kernel. The comparisons are reported in
 the \hyperref[par:tiling-fusion-results]{tiling and fusion results}.
 
 \paragraph{Kernel fusion.}
-The expansion--subtraction change removed one intermediate, but the
-per-exposure Laplacian contributions still had to be retained for blending.
+The expansion--subtraction path removes an intermediate, but each exposure's
+Laplacian contribution still has to be retained for blending.
 We extended that local optimization by fusing vertical expansion,
 subtraction, weighting, and accumulation into one operation. This avoids
 storing a per-exposure Laplacian pyramid in resident execution and a
@@ -261,132 +262,216 @@ block. The measured effects are reported in the
 \section{Results}
 \label{sec:results}
 \subsection{Experimental Setup and Methodology}
-The milestone uses the $484 \times 714$ Memorial bracket from OpenCV, with
-1, 3, 5, and 9 exposures and pyramid depths 1--5; exposures are selected
-across sorted filenames. The milestone reports two warmups and ten measured
-trials per case. Later ablations use the same scene but different runs,
-configurations, and sometimes different trial protocols. They must not be
-treated as one simultaneous experiment. In particular, the synchronization
-ablation uses eight rotated rounds, each with three warmups and five measured
-trials, for three and nine exposures at five levels. The input-cache sweep
-uses nine rounds, three warmups and five trials per configuration, for 14
-exposures and five levels, with stage synchronization and fused neighborhoods.
-Except for the fused-accumulation ablation and the explicitly identified final
-CPU/CUDA comparison, the reported ablations predate fused accumulation and use
-the original Laplacian storage path.
 
-The CPU baseline is the serial reference, not an optimized parallel CPU
-implementation. ``Original CUDA'' refers to the earlier separate-kernel
-resident baseline; in the neighborhood ablation, ``baseline'' means the
-same-run resident variant \emph{with} Gaussian scratch reuse but without
-tiling or expansion/subtraction fusion. Unless explicitly stated otherwise,
-incremental measurements use batch size one with input caching off.
+Our experiments consist of two parts: a comprehensive evaluation of performance across different scenes, 
+resolutions, and exposure counts, and a detailed ablation study of the effects of various optimizations.
 
-Wall time is the median fusion-call time, including transfers, allocation,
-and cleanup but excluding image loading and saving. CUDA event intervals are
-stage measurements that can include GPU idle time; they are not sums of
-kernel runtimes. Requested GPU-buffer peaks exclude CUDA context and driver
-memory and other processes. Profiling runs are separate from timing runs.
-For a fixed workload, speedup is baseline wall time divided by comparison
-wall time. Maximum absolute error and RMSE compare floating-point CUDA
-output against the CPU reference over output channel values.
+The \textbf{comprehensive experiment} compares performance on two scenes
+and resolutions: \textbf{Memorial} at $484 \times 714$ pixels with 3, 9, and 16
+exposures, and \textbf{Corridor} at $3072 \times 2048$ pixels with 3, 5, and 7
+exposures. All cases use five pyramid levels and 8-bit RGB PNG inputs;
+exposure subsets are selected evenly from each lexicographically ordered
+bracket. 
+
+Each workload compares the serial CPU reference, an original resident CUDA
+baseline, and the final CUDA implementation under three memory budgets. The
+original CUDA baseline predates GPU buffer reuse, neighborhood fusion, and
+stage synchronization. The final implementation uses automatic execution
+planning, stage synchronization, fused expansion/subtraction, and fused
+Laplacian accumulation, with input caching disabled. Its budgets are 20, 30,
+and 160 MiB for Memorial, and 320, 480, and 1400 MiB for Corridor; these select
+incremental execution with $B=1$, batched execution with batch size $B=2$, and resident execution, respectively.
+
+Each configuration was run in three rounds, rotating the order of the CPU,
+CUDA baseline, and three final-budget runs. Every run used two warmups and ten
+measured trials, giving 30 uninstrumented wall-time samples per configuration. Wall
+time includes fusion, transfers, allocation, and cleanup, but excludes image
+loading and saving. CPU timings are from the serial reference. Maximum
+absolute error and RMSE compare final CUDA output with the CPU output across
+the three rounds. GPU-buffer peaks count requested device buffers and exclude
+CUDA context, driver, and other-process memory.
+Ablation-study configurations and protocols are provided in
+Section~\ref{subsec:optimization-ablations}.
 
 \subsection{Correctness and Output Quality}
-The milestone reports a largest CUDA-versus-CPU maximum absolute error of
-$3.58\times10^{-7}$ and largest RMSE of $2.34\times10^{-8}$ across its
-tested cases, below the reported limits of $2\times10^{-5}$ and
-$2\times10^{-6}$, respectively. In the later five-level resident versus
-incremental comparison, the recorded maximum absolute errors and RMSEs
-match between modes for 3, 9, and 14 exposures.
+Across all CUDA configurations in the comprehensive experiment, the maximum
+absolute error against the serial CPU reference was at most
+$3.58\times10^{-7}$ and RMSE was at most $2.39\times10^{-8}$ across both
+scenes and all tested exposure counts. Both remain below the respective
+tolerances of $2\times10^{-5}$ and $2\times10^{-6}$. The final CUDA-enabled
+build passed all the correctness tests on GHC machine. The suite checks weight computation,
+pyramid construction, blending, and reconstruction, and exercises resident,
+incremental, and batched execution as well as synchronization, caching, and
+memory-budget settings.
 
-The final CUDA-enabled build passed all 76 CTest tests on GHC40. The suite
-checks weight computation, pyramid construction, blending, and
-reconstruction, and exercises resident, incremental, and batched execution
-as well as synchronization, caching, and memory-budget settings. In a
-separate end-to-end comparison against the serial CPU reference, final
-resident CUDA gave a maximum absolute error of at most $3.58\times10^{-7}$
-and an RMSE of at most $2.37\times10^{-8}$ across the five-level Memorial
-cases with 3, 9, and 14 exposures. Both were below their respective
-tolerances of $2\times10^{-5}$ and $2\times10^{-6}$.
+Visual inspection (Fig. \ref{fig:sample-scenes}) shows that the Memorial result combines highlight and
+shadow detail with a generally natural appearance. The Corridor result is
+also broadly plausible and preserves scene structure, although a few local
+transitions between regions appear unnatural. These localized artifacts may reflect
+limitations in the source exposures or in the fusion algorithm's weighting
+and multiscale blending. Improving
+perceptual fusion quality through algorithm changes was outside this
+project's scope, which focused on implementing and optimizing the existing
+pipeline. Thus, close numerical agreement with the CPU reference establishes
+implementation consistency, but does not by itself guarantee perceptual
+quality.
 
-\begin{figure}[htbp]
+
+
+\begin{figure}[h]
   \centering
-  \includegraphics[width=0.9\linewidth]{imgs/milestone-sample.png}
-  \caption{Representative Memorial input exposures and fused result from the
-  milestone. Visual inspection complements, but does not replace, numerical
-  comparisons.}
-  \label{fig:sample}
+  \begin{singlespace}
+  \begin{minipage}[c]{0.49\linewidth}
+    \centering
+    \textbf{Memorial}\par\smallskip
+    \includegraphics[width=\linewidth,height=0.30\textheight,keepaspectratio]{imgs/milestone-sample.png}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.49\linewidth}
+    \centering
+    \textbf{Corridor}\par\smallskip
+    \includegraphics[width=\linewidth,height=0.30\textheight,keepaspectratio]{imgs/corridor-output.png}
+  \end{minipage}
+  \caption{Fusion examples. Memorial shows representative input exposures
+  and their fused output; Corridor shows all seven input exposures and the
+  fused output. Visual inspection complements, but does not replace,
+  numerical comparisons.}
+  \label{fig:sample-scenes}
+  \end{singlespace}
 \end{figure}
 
 \subsection{Performance and Scaling}
-Figure~\ref{fig:performance} reports the matched final CPU and optimized
-CUDA measurements on GHC40. For 3, 9, and 14 exposures, median serial CPU
-times were 89.075, 243.841, and 371.546 ms, while optimized resident CUDA
-took 7.812, 19.383, and 28.722 ms, yielding speedups of $11.40\times$,
-$12.58\times$, and $12.94\times$, respectively. Table~\ref{tab:baseline}
-gives the matched CPU and original CUDA measurements from the separate
-milestone run. The speedups use the serial CPU time from their respective
-runs. The common 3- and 9-exposure workloads allow a historical comparison,
-with run-to-run variation as a limitation. A parallel CPU baseline and
-scaling across scenes and resolutions remain open.
+Tables~\ref{tab:performance-memorial} and
+\ref{tab:performance-corridor} present the Memorial and Corridor results,
+respectively. For each exposure count, the wall-time row compares the serial
+CPU reference, the original resident CUDA baseline, and the three final CUDA
+plans; the peak row reports tracked GPU-buffer use for the CUDA configurations.
 
-Both CUDA runs used resident execution with input caching off. The milestone
-used per-kernel synchronization and separate neighborhood kernels. The final
-run used stage synchronization, the baseline neighborhood setting without
-shared-memory tiling, and fused Laplacian accumulation. Medians are from ten
-measured trials after two warmups per case.
+For both scenes, runtime increases with exposure count across all
+configurations. The final resident plan is the fastest of the final plans in
+all six workloads, achieving $11.2$--$13.4\times$ the serial CPU speed on
+Memorial and $13.4$--$15.3\times$ on Corridor. It is also
+$1.18$--$1.40\times$ faster than the original resident CUDA baseline.
+Figure~\ref{fig:comprehensive-speedup} compares both speedups across the
+tested exposure counts.
 
-\begin{table}[htbp]
+The incremental and batch-2 plans keep their buffer peaks constant as exposure
+count increases, while resident memory use grows. These lower-budget plans
+reduce peak buffer use at the cost of longer runtime than the final resident
+plan; however, batch-2 is not consistently faster than incremental execution.
+For example, on nine Memorial exposures, the observed wall times ranged from
+21.80 to 25.11 ms for incremental and from 21.87 to 26.25 ms for batch-2.
+On five Corridor exposures, the corresponding ranges were 229.36--249.11 ms
+and 228.95--250.93 ms. 
+
+\begin{table}[h]
   \centering
-  \caption{Milestone Memorial results, five levels: serial CPU versus
-  original resident CUDA baseline. Median fusion-call wall time.}
-  \label{tab:baseline}
-  \begin{tabular}{rrrr}
+  \begin{singlespace}
+  \small
+  \setlength{\tabcolsep}{2.5pt}
+  \caption{Memorial results at five levels: median wall time (ms) across 30
+  samples and tracked GPU-buffer peak (MiB). Columns show serial CPU, original
+  resident CUDA baseline, and final incremental, batch-2, and resident plans.}
+  \label{tab:performance-memorial}
+  \begin{tabular}{ccccccc}
     \toprule
-    Exposures & CPU (ms) & CUDA (ms) & CPU/CUDA speedup \\
+    $N$ & Metric & CPU & Base &
+    \shortstack{\scriptsize Final (Budget = 20 MiB)\\\scriptsize $B=1$} &
+    \shortstack{\scriptsize Final (Budget = 30 MiB)\\\scriptsize $B=2$} &
+    \shortstack{\scriptsize Final (Budget = 160 MiB)\\\scriptsize Resident} \\
     \midrule
-    3 & 89.387 & 10.882 & $8.21\times$ \\
-    5 & 140.025 & 16.600 & $8.44\times$ \\
-    9 & 244.236 & 26.298 & $9.29\times$ \\
+    3  & Wall (ms) & 92.56  & 11.30  & 9.17  & 9.45  & 8.27 \\
+    3  & Peak (MiB) & -- & 56.99 & 16.91 & 25.26 & 41.18 \\
+    \midrule
+    9  & Wall (ms) & 250.50 & 27.58  & 24.07 & 23.09 & 19.93 \\
+    9  & Peak (MiB) & -- & 138.68 & 16.91 & 25.26 & 91.25 \\
+    \midrule
+    16 & Wall (ms) & 440.15 & 46.21  & 38.35 & 40.91 & 32.93 \\
+    16 & Peak (MiB) & -- & 233.99 & 16.91 & 25.26 & 149.67 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{0.75em}
+
+  \caption{Corridor results at five levels: median wall time (ms) across 30
+  samples and tracked GPU-buffer peak (MiB). Columns show serial CPU, original
+  resident CUDA baseline, and final incremental, batch-2, and resident plans.}
+  \label{tab:performance-corridor}
+  \begin{tabular}{ccccccc}
+    \toprule
+    $N$ & Metric & CPU & Base &
+    \shortstack{\scriptsize Final (Budget = 320 MiB)\\\scriptsize $B=1$} &
+    \shortstack{\scriptsize Final (Budget = 480 MiB)\\\scriptsize $B=2$} &
+    \shortstack{\scriptsize Final (Budget = 1400 MiB)\\\scriptsize Resident} \\
+    \midrule
+    3 & Wall (ms) & 1811.54 & 158.86 & 156.73 & 158.88 & 135.15 \\
+    3 & Peak (MiB) & -- & 1037.25 & 307.78 & 459.66 & 749.53 \\
+    \midrule
+    5 & Wall (ms) & 2900.23 & 235.02 & 239.57 & 236.74 & 195.84 \\
+    5 & Peak (MiB) & -- & 1532.81 & 307.78 & 459.66 & 1053.28 \\
+    \midrule
+    7 & Wall (ms) & 3933.10 & 305.63 & 304.29 & 310.02 & 257.13 \\
+    7 & Peak (MiB) & -- & 2028.38 & 307.78 & 459.66 & 1357.03 \\
+    \bottomrule
+  \end{tabular}
+  \end{singlespace}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\linewidth]{imgs/comprehensive-speedup.pdf}
+  \caption{Speedup of final resident CUDA execution over the serial CPU and
+  original resident CUDA baselines. Each ratio is the baseline median wall
+  time divided by the final resident median for the same workload. The two
+  panels use different vertical scales; the dashed line marks parity.}
+  \label{fig:comprehensive-speedup}
+\end{figure}
+
+One possible explanation is that increasing the batch size does not eliminate
+the two passes or all per-exposure work: inputs are still uploaded separately,
+and Gaussian pyramid reductions are performed one exposure at a time. Any
+savings from processing fewer batches may therefore be offset by the larger
+working set and other execution costs. 
+
+\subsection{Optimization Ablations and Memory Trade-offs}
+\label{subsec:optimization-ablations}
+\paragraph{GPU buffer reuse.}\label{par:gpu-buffer-reuse}
+Table~\ref{tab:gaussian-reuse} compares Gaussian scratch reuse with a
+previously saved baseline. At five levels, reuse reduces allocation counts
+and both Gaussian event intervals and wall times for the two exposure counts.
+The tracked buffer peak remains unchanged, indicating that fewer allocations
+did not reduce peak buffer use in these cases. At one level, allocation counts
+are unchanged, yet wall time differs substantially for three exposures.
+Because the baseline was recorded in a separate run, run-to-run variation
+limits attribution of timing differences to buffer reuse. Recorded numerical
+errors are unchanged in all four cases.
+
+\begin{table}[h]
+  \centering
+  \caption{Gaussian scratch reuse on Memorial. Paired values show baseline
+  and reuse, respectively; wall and Gaussian event times are in milliseconds.
+  The tracked GPU-buffer peak (MiB) is unchanged between configurations.}
+  \label{tab:gaussian-reuse}
+  \begin{tabular}{rrrrrr}
+    \toprule
+    $N$ & Levels & Wall & Gaussian & Allocations & Peak \\
+    \midrule
+    3 & 1 & $15.522 \rightarrow 6.950$ & $0.003 \rightarrow 0.002$ & $6 \rightarrow 6$ & 35.593 \\
+    3 & 5 & $10.882 \rightarrow 9.779$ & $1.444 \rightarrow 0.681$ & $74 \rightarrow 51$ & 56.992 \\
+    9 & 1 & $18.638 \rightarrow 18.381$ & $0.002 \rightarrow 0.002$ & $6 \rightarrow 6$ & 98.870 \\
+    9 & 5 & $26.298 \rightarrow 23.968$ & $1.875 \rightarrow 1.635$ & $146 \rightarrow 75$ & 138.684 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-The old run also showed anomalous depth scaling: one exposure rose from
-11.284 ms at one level to 111.919 ms at five levels. We do not interpret this
-as an algorithmic scaling law without repeated idle-machine measurements
-and timeline evidence.
-
-\begin{figure}[!htbp]
-  \centering
-  \includegraphics[width=\linewidth]{imgs/final-performance.pdf}
-  \caption{Median runtime (log scale) and CUDA speedup on Memorial at
-  $484\times714$ pixels and five pyramid levels.}
-  \label{fig:performance}
-\end{figure}
-
-\subsection{Optimization Ablations and Memory Trade-offs}
-\paragraph{GPU buffer reuse.}\label{par:gpu-buffer-reuse}
-For five levels and 3/9 exposures, Gaussian scratch reuse reduced allocation
-counts from 74 to 51 and from 146 to 75, respectively. Gaussian event
-intervals changed from 1.444 to 0.681 ms and from 1.875 to 1.635 ms; wall
-times changed from 10.882 to 9.779 ms and from 26.298 to 23.968 ms. These
-are comparisons against a previously saved baseline, so run-to-run
-variation is a limitation. Measured peak buffers remained 56.992 and
-138.684 MiB, respectively: reducing allocation count did not lower the
-peak lifetime of the dominant arrays.
-
 \paragraph{Tiling and fusion.}\label{par:tiling-fusion-results}
 Table~\ref{tab:neighborhood} compares four variants in the same experiment.
-Tiling alone increased Gaussian interval by 0.088 ms for three exposures
-and 0.099 ms for nine. Fusion alone had the lowest wall time among these
-variants, reducing it by approximately 2.2\% and 4.3\% relative to the
-same-run baseline, and saving four allocations. Tiling plus fusion was
-slower than fusion alone. Recorded errors and peak memory were unchanged
-for these cases. We cannot generalize the tiling result beyond this input,
-resolution, and GPU.
+Tiling alone increased the Gaussian interval for both exposure counts,
+whereas fusion alone produced the lowest wall time and saved four allocations.
+Combining tiling with fusion was slower than fusion alone. One possibility is
+that the cost of loading tiles and coordinating threads outweighed the benefit
+of reuse, but the available measurements do not establish the cause. Recorded
+errors and peak memory were unchanged.
 
-\begin{table}[htbp]
+\begin{table}[h]
   \centering
   \caption{Same-run neighborhood ablation, Memorial, five levels. All
   variants include scratch reuse. Times are milliseconds.}
@@ -415,7 +500,7 @@ input caching off. For each configuration, three runs alternated the order
 off/on, on/off, and off/on; each run used two warmups and ten measured
 trials. The table shows the median across all 30 wall-time samples.
 
-\begin{table}[htbp]
+\begin{table}[h]
   \centering
   \caption{Fused Laplacian accumulation ablation on Memorial. Wall times are
   in milliseconds; peaks are requested GPU buffers in MiB.}
@@ -434,20 +519,17 @@ trials. The table shows the median across all 30 wall-time samples.
   \end{tabular}
 \end{table}
 
-Resident peak buffers fell by 27.74--35.68\%, while incremental peak
-buffers fell by 18.95\%. Wall medians decreased by 8.51--10.86\% and
-2.49--3.86\%, respectively. The resident fused path also reuses horizontal
-scratch within each level, so its speedup cannot be attributed to kernel
-fusion alone. The nine-exposure resident baseline varied more between runs.
+Fusion reduced both wall time and peak buffers in both execution modes, with
+larger gains in resident execution. The resident fused path also reuses
+horizontal scratch within each level, so its improvement cannot be attributed
+to kernel fusion alone. The nine-exposure resident baseline varied more between runs.
 Across these cases, maximum absolute CUDA-versus-CPU error was at most
 $3.58\times10^{-7}$ in both modes, and the generated PNGs were byte-identical
 between off and on for each input set.
 
 The fused vertical expansion, subtraction, and blending are charged to the
 Laplacian stage, so individual stage timings are not directly comparable to
-the original path. These results cover one scene, resolution, and GPU; the
-peak savings and performance can differ for other workloads. The detailed
-results are available in the
+the original path. The detailed results are available in the
 \href{../results/fused-accumulation-result/resident.md}{resident} and
 \href{../results/fused-accumulation-result/analysis.md}{incremental}
 experiment reports.
@@ -461,7 +543,7 @@ uploads and weight calculation explain additional work in the algorithm,
 but their individual contributions to this wall-time difference have not
 been isolated.
 
-\begin{table}[htbp]
+\begin{table}[h]
   \centering
   \caption{Resident versus incremental, Memorial, five levels, fused
   neighborhood, caching off. Peak means requested GPU buffers.}
@@ -477,7 +559,7 @@ been isolated.
   \end{tabular}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[h]
   \centering
   \includegraphics[width=0.85\linewidth]{../results/incremental-mode-fusion-result/incremental-comparison.png}
   \caption{Resident and incremental execution trade-offs in the recorded
@@ -489,25 +571,13 @@ been isolated.
 \paragraph{Batch size and planner.}
 A later 14-exposure sweep used 12 rounds, three warmups and five trials per
 configuration, stage synchronization, fused neighborhoods, and no cache.
-The median of per-round wall medians was 33.334 ms for batch 1, 33.315 ms
-for batch 2, 34.357 ms for batch 7, and 36.034 ms for batch 14; their peak
-buffer counts were 20.866, 33.166, 94.666, and 180.765 MiB, respectively.
-Resident measured 30.170 ms and 206.760 MiB in that sweep. Thus a larger
-batch was not automatically faster on this workload; batch 1 and 2 were
-very close and variation matters. In separate budget runs, the planner chose
-batch 1 at 25 MiB, batch 7 at 100 MiB, and resident at 256 MiB. These
-experiments illustrate feasibility rather than proving the selected plan is
-the fastest feasible plan.
-
-\paragraph{Input caching.}
-In a separate nine-round, 14-exposure sweep, the median of per-round wall
-medians for incremental execution was 34.713 ms without caching and
-28.772 ms with caching; peak buffers grew from 20.866 to 72.278 MiB. The
-reported median paired improvement was 17.19\%. In the same sweep resident
-was 31.220 ms and 206.760 MiB. This particular cached incremental result
-was faster than resident, but the small, single-scene experiment does not
-establish a general ranking. Cache experiments use a different run and
-should not be directly combined with Table~\ref{tab:incremental}.
+The median of per-round wall medians was nearly identical for batch 1 and
+batch 2, while batches 7 and 14 were slower and used more memory. Resident
+execution was fastest in this sweep but had the largest buffer peak. In
+separate budget runs, the planner selected batch 1, batch 7, or resident as
+the available budget increased. These experiments show that the planner
+finds a feasible mode, not necessarily the fastest feasible mode; timing
+variation also matters when comparing close results.
 
 \paragraph{Synchronization.}\label{par:synchronization-results}
 Table~\ref{tab:sync} summarizes the rotated synchronization ablation. The
@@ -521,7 +591,7 @@ API time includes waiting for GPU work and profiling effects and therefore
 is not pure CPU overhead. Copies, allocation, numerical checks, and event
 waits can still block.
 
-\begin{table}[htbp]
+\begin{table}[h]
   \centering
   \caption{Kernel versus stage synchronization: Memorial, five levels.
   Values are medians of eight per-round wall-time medians in milliseconds;
@@ -543,45 +613,66 @@ waits can still block.
   \end{tabular}
 \end{table}
 
+Together, the ablations show that the optimizations address different costs.
+Scratch reuse reduces allocations, while fused accumulation reduces both
+runtime and buffer use. Stage synchronization improves wall time without
+changing the kernel count. Shared-memory tiling, in contrast, did not improve
+the measured cases. Incremental execution offers 
+time--memory trade-offs rather than a single universally fastest mode.
+
 \subsection{Bottlenecks and Deeper Analysis}
-For the original three-exposure, five-level baseline, the reported CUDA
-event pipeline interval was 3.715 ms. Gaussian construction took 1.444 ms
-and Laplacian construction 1.166 ms, together approximately 70\% of that
-interval; reconstruction took 0.690 ms. This motivated pyramid
-optimizations, but these stage medians should not be subtracted from the
-10.882 ms wall median to claim an exact transfer or allocation cost. Stage
-intervals and wall time have different scopes, and independently reported
-medians are not necessarily samples from the same trial.
+The original resident CUDA baseline reveals why we focused on the pyramid.
+For three Memorial exposures at five levels, the reported pipeline event
+interval was 3.715 ms. Relative to that interval, the independently reported
+Gaussian and Laplacian stage medians were approximately 39\% and 31\%,
+respectively, while reconstruction was approximately 19\%. These are
+approximate ratios of medians, not a per-trial breakdown or percentages of
+wall time. CUDA event intervals may include GPU idle time; they cannot be
+subtracted from the 10.882 ms wall median to isolate transfer or allocation
+costs. The subsequent reuse and fusion results show that these stages offered
+room for improvement, although the measurements do not identify a single
+dominant hardware bottleneck.
 
-The three-exposure Nsight Systems traces recorded 104 resident and 129
-incremental kernel launches under either synchronization policy. Between
-the first and last traced GPU operations, time without a recorded kernel,
-copy, or memset fell from 3.40 to 2.61 ms for resident execution and from
-3.59 to 2.88 ms for incremental execution after switching to stage
-synchronization. Separate stage-synchronized traces recorded 12.44 MB of
-host-to-device copies in 1.17 ms for resident execution and 24.88 MB in
-2.45 ms for uncached incremental execution. These are single-profile GPU
-activity measurements.
+Synchronization also matters. In separate three-exposure Nsight Systems
+profiles, both policies launched the same number of kernels, but changing
+to stage synchronization reduced intervals with no recorded GPU activity
+from 3.40 to 2.61 ms for resident execution and from 3.59 to 2.88 ms for
+incremental execution. The independently timed ablation in
+Table~\ref{tab:sync} also shows lower wall times. These observations support
+reducing synchronization, but the single traces do not establish that all
+idle time was caused by synchronization.
 
-The cache ablation showed lower wall time when it avoided second-pass
-uploads. The time saved can also reflect other runtime effects. A separate
-milestone Nsight Compute profile recorded 86.1\% achieved occupancy and
-4.84 MB of DRAM traffic for the first Gaussian reduction launch in the
-three-exposure, five-level case.
+The memory-saving execution path introduces another trade-off. Separate
+stage-synchronized profiles recorded twice as much host-to-device data for
+uncached incremental execution as for resident execution, and the caching
+ablation reduced wall time when it avoided the second upload. This is
+consistent with transfer overhead contributing to the incremental penalty,
+but neither experiment isolates its contribution from recomputation and
+other runtime effects. A milestone Nsight Compute profile recorded 86.1\%
+achieved occupancy and 4.84 MB of DRAM traffic for one Gaussian reduction
+launch; those figures alone do not establish whether the full pipeline is
+memory-bound, compute-bound, or limited by divergence.
 
 \subsection{Goals, Limitations, and Future Work}
-We have implemented the CPU and CUDA pipelines, compared tiling and kernel
-fusion, reused intermediates, implemented two-pass execution, and built a
-memory-budget feasibility planner. Stage synchronization and optional input
-caching extend the original design. The evidence currently covers one scene,
-one primary resolution, and one GPU family. Broader scenes and resolutions,
-complete combined-optimization ablations, a same-session rerun of the original
-CUDA baseline, and validation of planner estimates remain necessary. The
-planner does not yet choose using a performance model, and asynchronous
-host--device transfer overlap with double buffering has not been evaluated.
-Future work should first complete those comparisons and correctness checks,
-then use profiling to decide whether transfer overlap or further
-level-specific kernel tuning is worthwhile.
+The project achieved its main implementation goals: a CUDA pipeline that
+agrees numerically with the serial CPU reference, targeted optimizations,
+and memory-budgeted execution for inputs that do not fit the resident plan.
+The experiments also show that not every optimization helps: tiling did not
+improve the tested cases, and larger batches were not always faster.
+
+The GPU was a reasonable target for the tested workloads: the final resident
+plan substantially outperformed the serial CPU reference in both scenes,
+even with transfers and allocation included. The comparison does not include
+an optimized multicore or vectorized CPU implementation. The two scenes also
+differ in content as well as resolution, so they do not form a controlled
+resolution-scaling experiment.
+
+Future work should compare against a parallel CPU implementation, test more
+scenes and controlled resolutions, and validate planner estimates beyond the
+tested workloads. The planner currently targets feasibility rather than
+minimum time. Profiling additional workloads and measuring transfer overlap
+with double buffering would help determine whether transfer, synchronization,
+or level-specific kernel tuning offers the best next improvement.
 
 \begin{thebibliography}{9}
 \bibitem{mertens2007}
