@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -63,6 +64,7 @@ int main(int argc, char* argv[]) {
         std::vector<double> quality, normalization, gaussian, laplacian, blend, reconstruction;
         std::vector<double> pipeline, wall;
         fusion::RgbImage profiled, ordinary;
+        const bool wall_breakdown = std::getenv("FUSION_CUDA_WALL_BREAKDOWN") != nullptr;
         for (int i = 0; i < args.iterations; ++i) {
             fusion::detail::CudaStageTimings timings;
             profiled = fusion::detail::profile_cuda_fuse(images, args.options, timings);
@@ -94,6 +96,20 @@ int main(int argc, char* argv[]) {
             const auto end = std::chrono::steady_clock::now();
             wall.push_back(std::chrono::duration<double, std::milli>(end - start).count());
             ordinary = std::move(result);
+            if (wall_breakdown) {
+                fusion::detail::CudaWallTimings breakdown;
+                auto result_with_breakdown = fusion::detail::profile_cuda_fuse_wall(images, args.options, breakdown);
+                verify(result_with_breakdown, expected, 2e-5, "Wall breakdown CUDA vs CPU");
+                std::cout << "Wall breakdown: trial=" << i << std::scientific << std::setprecision(9)
+                          << " validation=" << breakdown.validation_ms << " setup=" << breakdown.setup_ms
+                          << " initial_alloc=" << breakdown.initial_alloc_ms
+                          << " upload=" << breakdown.upload_ms
+                          << " quality=" << breakdown.quality_ms << " normalization=" << breakdown.normalization_ms
+                          << " gaussian=" << breakdown.gaussian_ms << " laplacian=" << breakdown.laplacian_ms
+                          << " blend=" << breakdown.blend_ms << " reconstruction=" << breakdown.reconstruction_ms
+                          << " output=" << breakdown.output_ms << " cleanup=" << breakdown.cleanup_ms
+                          << " total=" << breakdown.total_ms << '\n';
+            }
         }
 
         std::cout << images.front().width << 'x' << images.front().height << ", "

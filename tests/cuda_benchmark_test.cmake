@@ -38,6 +38,19 @@ expect_error("Invalid value for --levels" --levels -1 "${input_dir}")
 expect_error("Missing value for --levels" "${input_dir}" --levels)
 expect_error("Unknown option" --bogus "${input_dir}")
 expect_error("Input directory contains no image files" "${empty_dir}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env FUSION_CUDA_WALL_BREAKDOWN=1
+    FUSION_CUDA_EXECUTION=resident "${EXE}" --levels 1 --warmups 0 --trials 1 "${input_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(NOT status STREQUAL "0" OR NOT stdout MATCHES "Wall breakdown CUDA vs CPU: max_abs=" OR
+    NOT stdout MATCHES "Wall breakdown: trial=0 validation=.*setup=.*initial_alloc=.*upload=.*quality=.*normalization=.*gaussian=.*laplacian=.*blend=.*reconstruction=.*output=.*cleanup=.*total=")
+    message(FATAL_ERROR "Missing resident wall breakdown (${status}):\n${stdout}\n${stderr}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env FUSION_CUDA_WALL_BREAKDOWN=1
+    FUSION_CUDA_EXECUTION=incremental "${EXE}" --levels 1 --warmups 0 --trials 1 "${input_dir}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(status STREQUAL "0" OR NOT stderr MATCHES "Wall breakdown requires resident execution")
+    message(FATAL_ERROR "Expected resident-only wall breakdown (${status}):\n${stdout}\n${stderr}")
+endif()
 file(WRITE "${input_dir}/unsupported.gif" "not an image")
 expect_error("Unsupported image format" "${input_dir}")
 

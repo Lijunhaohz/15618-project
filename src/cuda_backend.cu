@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -105,6 +106,24 @@ public:
 
 private:
     std::vector<std::unique_ptr<CudaEvent>> events_;
+};
+
+class WallStages {
+public:
+    explicit WallStages(detail::CudaWallTimings* timings) : timings_(timings) {
+        if (timings_) previous_ = std::chrono::steady_clock::now();
+    }
+
+    void mark(double detail::CudaWallTimings::* field) {
+        if (!timings_) return;
+        const auto now = std::chrono::steady_clock::now();
+        timings_->*field = std::chrono::duration<double, std::milli>(now - previous_).count();
+        previous_ = now;
+    }
+
+private:
+    detail::CudaWallTimings* timings_;
+    std::chrono::steady_clock::time_point previous_;
 };
 
 // Thread-local scope keeps allocation accounting out of ordinary timed calls.
@@ -1383,20 +1402,27 @@ public:
     }
 
     RgbImage fuse(const std::vector<RgbImage>& images, const FusionOptions& options) override {
-        return fuse_impl(images, options, nullptr);
+        return fuse_impl(images, options, nullptr, nullptr);
     }
 
     RgbImage fuse_profiled(const std::vector<RgbImage>& images, const FusionOptions& options,
                            detail::CudaStageTimings& timings) {
-        return fuse_impl(images, options, &timings);
+        return fuse_impl(images, options, &timings, nullptr);
+    }
+
+    RgbImage fuse_wall_profiled(const std::vector<RgbImage>& images, const FusionOptions& options,
+                                detail::CudaWallTimings& timings) {
+        return fuse_impl(images, options, nullptr, &timings);
     }
 
 private:
     RgbImage fuse_impl(const std::vector<RgbImage>& images, const FusionOptions& options,
-                       detail::CudaStageTimings* timings) {
+                       detail::CudaStageTimings* timings, detail::CudaWallTimings* wall_timings) {
+        WallStages wall_stages(wall_timings);
         AllocationScope allocation_scope(timings);
         detail::CudaSyncScope sync_scope;
         validate_images(images);
+        wall_stages.mark(&detail::CudaWallTimings::validation_ms);
         const auto width = images.front().width;
         const auto height = images.front().height;
         const auto levels = options.levels.value_or(max_pyramid_levels(width, height));
@@ -1415,7 +1441,10 @@ private:
             timings->execution_batch_size = plan.batch_size;
             timings->estimated_peak_bytes = plan.estimated_peak_bytes;
         }
-        if (!plan.resident) return fuse_batched(images, levels, plan.batch_size, tiled, fused, cache_inputs, fuse_accumulation, timings);
+        if (!plan.resident) {
+            if (wall_timings) throw std::invalid_argument("Wall breakdown requires resident execution");
+            return fuse_batched(images, levels, plan.batch_size, tiled, fused, cache_inputs, fuse_accumulation, timings);
+        }
         const auto pixels = width * height;
         const auto weight_count = checked_product(pixels, exposures);
         const auto image_count = checked_product(weight_count, 3);
@@ -1428,16 +1457,19 @@ private:
         gaussian_weights.reserve(levels);
         laplacian.reserve(levels);
         blended.reserve(levels);
+        wall_stages.mark(&detail::CudaWallTimings::setup_ms);
         gaussian_images.push_back({width, height, std::make_unique<DeviceBuffer<float>>(image_count)});
         gaussian_weights.push_back({width, height, std::make_unique<DeviceBuffer<float>>(weight_count)});
         DeviceBuffer<float> gray(weight_count);
         DeviceBuffer<int> invalid(1);
+        wall_stages.mark(&detail::CudaWallTimings::initial_alloc_ms);
 
         for (std::size_t i = 0; i < exposures; ++i) {
             check_cuda(cudaMemcpy(gaussian_images[0].pixels->get() + i * pixels * 3,
                                   images[i].pixels.data(), pixels * 3 * sizeof(float),
                                   cudaMemcpyHostToDevice), "copy images to CUDA");
         }
+        wall_stages.mark(&detail::CudaWallTimings::upload_ms);
 
         if (events) events->record(0);
         grayscale_kernel<<<block_count(weight_count), threads_per_block>>>(
@@ -1449,6 +1481,7 @@ private:
             width, height, weight_count);
         check_kernel("CUDA weight kernel");
         check_stage("CUDA quality-weight stage");
+        wall_stages.mark(&detail::CudaWallTimings::quality_ms);
 
         if (events) events->record(1);
         check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA sum flag");
@@ -1464,6 +1497,7 @@ private:
         if (invalid_sum) {
             throw std::invalid_argument("Weight sum must be finite and positive at every pixel");
         }
+        wall_stages.mark(&detail::CudaWallTimings::normalization_ms);
 
         if (events) events->record(2);
         // The first RGB reduction needs the largest horizontal intermediate.
@@ -1498,6 +1532,7 @@ private:
 
         check_stage("CUDA Gaussian pyramid stage");
         if (reduction_scratch) reduction_scratch->release();
+        wall_stages.mark(&detail::CudaWallTimings::gaussian_ms);
 
         if (events) events->record(3);
         if (fuse_accumulation) {
@@ -1555,6 +1590,7 @@ private:
         }
 
         check_stage("CUDA Laplacian pyramid stage");
+        wall_stages.mark(&detail::CudaWallTimings::laplacian_ms);
         if (events) events->record(4);
         if (!fuse_accumulation) {
             check_cuda(cudaMemset(invalid.get(), 0, sizeof(int)), "initialize CUDA non-finite flag");
@@ -1573,9 +1609,11 @@ private:
         }
 
         check_stage("CUDA blending stage");
+        wall_stages.mark(&detail::CudaWallTimings::blend_ms);
         if (events) events->record(5);
         auto reconstructed = reconstruct_device(blended, invalid);
         check_stage("CUDA reconstruction stage");
+        wall_stages.mark(&detail::CudaWallTimings::reconstruction_ms);
         if (events) {
             events->record(6);
             events->finish(*timings);
@@ -1584,6 +1622,7 @@ private:
         check_cuda(cudaMemcpy(result.pixels.data(), reconstructed.pixels,
                               pixels * 3 * sizeof(float), cudaMemcpyDeviceToHost),
                    "copy CUDA fused image");
+        wall_stages.mark(&detail::CudaWallTimings::output_ms);
         if (reconstructed.storage) reconstructed.storage->release();
         release_levels(blended);
         release_levels(laplacian);
@@ -1591,6 +1630,7 @@ private:
         release_levels(gaussian_images);
         invalid.release();
         gray.release();
+        wall_stages.mark(&detail::CudaWallTimings::cleanup_ms);
         return result;
     }
 };
@@ -1607,6 +1647,18 @@ RgbImage detail::profile_cuda_fuse(const std::vector<RgbImage>& images,
     check_cuda_device();
     CudaBackend backend;
     return backend.fuse_profiled(images, options, timings);
+}
+
+RgbImage detail::profile_cuda_fuse_wall(const std::vector<RgbImage>& images,
+                                        const FusionOptions& options, CudaWallTimings& timings) {
+    const auto start = std::chrono::steady_clock::now();
+    timings = {};
+    check_cuda_device();
+    CudaBackend backend;
+    auto result = backend.fuse_wall_profiled(images, options, timings);
+    timings.total_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    return result;
 }
 
 }  // namespace fusion
