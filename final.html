@@ -1,0 +1,816 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CUDA-Accelerated Multi-Exposure Image Fusion — Final Report</title><link rel="stylesheet" href="assets/style.css"><script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script></head><body><a class="skip" href="#final-report">Skip to final report</a><header aria-label="Project documents"><div><a href="index.html">Proposal</a> &nbsp; / &nbsp; <a href="milestone.html">Milestone Report</a> &nbsp; / &nbsp; <a href="algorithm.html">Algorithm Specification</a> &nbsp; / &nbsp; <a href="final.html" aria-current="page"><strong>Final Report</strong></a></div></header><main><div class="hero"><h1>CUDA-Accelerated Multi-Exposure Image Fusion</h1><div class="team"><div><span>TEAM</span>Estella Xie<br>Junhao Li</div></div></div><div class="document final-report" id="final-report"><aside><div class="eyebrow">IN THIS REPORT</div><nav aria-label="Final report sections"><a href="#summary">Summary</a><a href="#background"><span class="header-section-number">1</span> Background</a><a href="#approach"><span class="header-section-number">2</span> Approach</a><a href="#sec:results"><span class="header-section-number">3</span> Results</a><a href="#references">References</a><a href="#work-by-each-student-and-distribution-of-credit">Work by Each Student and Distribution of Credit</a></nav><a href="docs/final_report.tex" download>Download LaTeX source</a></aside><article><section><span class="number">01</span><div><h2 class="unnumbered" id="summary">Summary</h2>
+<p>We implemented multi-exposure image fusion in CUDA with a serial CPU reference, using buffer reuse, kernel fusion, and reduced synchronization alongside memory-budgeted execution. On a GHC machine with an NVIDIA RTX 2080 and an Intel Core i7-9700, the final resident CUDA implementation achieved <span class="math inline">\(11.2\)</span>–<span class="math inline">\(15.3\times\)</span> speedup over the serial reference across the tested Memorial and Corridor workloads. Our deliverables include a command-line application, correctness tests, and experiment scripts. At the parallelism competition, we plan to demonstrate image fusion and the runtime–memory trade-off between resident and incremental execution.</p>
+</div></section>
+<section><span class="number">02</span><div><h2 data-number="1" id="background"><span class="header-section-number">1</span> Background</h2>
+<h3 data-number="1.1" id="problem-and-algorithm"><span class="header-section-number">1.1</span> Problem and Algorithm</h3>
+<p>An exposure bracket contains photographs of the same scene taken at different exposure settings. A dark exposure may retain highlight details that are clipped in a bright exposure, while a bright exposure can reveal shadow detail. We follow the exposure-fusion approach of Mertens et al. <a href="#ref-mertens2007">[1]</a> to combine the useful parts of these images without first reconstructing a radiance map. Inputs are one or more aligned, identically sized RGB images of a static scene; alignment and ghost removal are outside our implementation. The output is one fused RGB image.</p>
+<p>For exposure <span class="math inline">\(i\)</span> and pixel <span class="math inline">\(p\)</span>, we compute contrast <span class="math inline">\(C_i\)</span>, saturation <span class="math inline">\(S_i\)</span>, and well-exposedness <span class="math inline">\(E_i\)</span>. Contrast is the absolute four-neighbor Laplacian of grayscale intensity, saturation is the standard deviation of RGB channels, and well-exposedness favors channel values near 0.5. We then compute the normalized weight of each pixel given the following formula: <span class="math display" id="eq:weights">\[\begin{equation}
+  w_i(p)=C_i(p)S_i(p)E_i(p)+10^{-12}, \qquad
+  W_i(p)=\frac{w_i(p)}{\sum_j w_j(p)}.
+  \label{eq:weights}
+\end{equation}\]</span> The denominator couples exposures at each pixel.</p>
+<p>The algorithm blends at several spatial scales instead of combining raw pixels once. We construct a Gaussian pyramid <span class="math inline">\(G^W_i\)</span> of each normalized weight map and a Gaussian pyramid <span class="math inline">\(G^I_i\)</span> of each image. A Laplacian pyramid stores differences between adjacent image levels: <span class="math display">\[\begin{equation}
+  L_{i,\ell} =
+  \begin{cases}
+    G^I_{i,\ell}-\operatorname{expand}(G^I_{i,\ell+1}),
+      &amp; \ell&lt;K-1,\\
+    G^I_{i,K-1}, &amp; \ell=K-1.
+  \end{cases}
+\end{equation}\]</span> At each level, we accumulate <span class="math inline">\(B_\ell=\sum_i G^W_{i,\ell}L_{i,\ell}\)</span>, applying the scalar weight to each RGB channel. Reconstruction starts at the coarsest level with <span class="math inline">\(F_{K-1}=B_{K-1}\)</span> and proceeds toward full resolution: <span class="math inline">\(F_\ell=B_\ell+\operatorname{expand}(F_{\ell+1})\)</span>. Figure <a href="#fig:pipeline" data-reference-type="ref" data-reference="fig:pipeline">1</a> summarizes the complete workflow.</p>
+<figure id="fig:pipeline" data-latex-placement="h">
+<img src="docs/imgs/workflow.png" style="width:80.0%" />
+<div class="singlespace">
+
+</div>
+<figcaption>Figure 1: Multi-exposure fusion workflow: quality weights are normalized across exposures, image and weight pyramids are constructed, and weighted Laplacian levels are blended and reconstructed from coarse to fine. The Laplacian difference formula applies to non-coarsest levels; the coarsest Laplacian level is the corresponding Gaussian level.</figcaption>
+</figure>
+<p>Input bytes are converted directly to <code>float32</code> values in <span class="math inline">\([0,1]\)</span>; RGB values are not linearized. To construct each coarser Gaussian level, we apply the separable five-tap filter <span class="math inline">\([1,4,6,4,1]/16\)</span> horizontally and vertically, reflecting neighborhood indices at image boundaries without repeating the edge. We then retain samples at even coordinates, so each dimension is rounded up when the input size is odd. During reconstruction, expansion produces the exact dimensions of the corresponding finer level, keeping adjacent pyramid levels aligned. Intermediate values, including those used for CPU–CUDA comparisons, are left unclipped; clamping and quantization are applied only when producing display output.</p>
+<h3 data-number="1.2" id="data-structures-and-computational-work"><span class="header-section-number">1.2</span> Data Structures and Computational Work</h3>
+<p>Let <span class="math inline">\(P=WH\)</span> be the original number of pixels, <span class="math inline">\(N\)</span> the number of exposures, and <span class="math inline">\(K\)</span> the number of pyramid levels. Images contain three interleaved floating-point channels, while each weight map stores one scalar per pixel. In resident execution, the GPU retains a Gaussian image pyramid and a Gaussian weight pyramid for every exposure, together with a shared blended pyramid. The original implementation also retained a Laplacian pyramid for each image; fused accumulation instead computes each Laplacian contribution as it is blended, avoiding that additional per-exposure storage. Temporary buffers hold horizontal filter results and, in the original path, expanded images.</p>
+<p>This storage follows the pyramid’s geometric decrease in size: each level has about one quarter as many pixels as the preceding one. Thus, for ordinary image dimensions, the total pixels across levels, <span class="math inline">\(S=\sum_{\ell=0}^{K-1}P_\ell\)</span>, is approximately <span class="math inline">\(4P/3\)</span>. With fixed-size filters, computing weights and constructing and blending the per-exposure pyramids therefore require <span class="math inline">\(O(NS)\)</span> work, while their retained storage is <span class="math inline">\(O(NS)\)</span>. Reconstruction processes the shared blended pyramid once and costs <span class="math inline">\(O(S)\)</span>. Odd or small dimensions affect the exact level sizes, but not these asymptotic bounds.</p>
+<h3 data-number="1.3" id="parallelism-and-dependencies"><span class="header-section-number">1.3</span> Parallelism and Dependencies</h3>
+<p>Quality measures and most pyramid operations expose parallel work across pixels and exposures. Adjacent filter outputs reuse overlapping input neighborhoods, providing spatial locality; regular per-pixel operations also map naturally to SIMD-style execution within a CUDA warp. Boundary reflection and expansion’s sample selection can introduce divergent paths, and small coarse levels provide fewer active threads.</p>
+<p>These operations are not independent across the entire pipeline. Normalization needs a sum over all exposures at each pixel before the normalized weights can be used. Successive Gaussian levels depend on their predecessors, and reconstruction depends on the next coarser result. Parallelism is therefore abundant within a level, but the level sequence and cross-image weight sum constrain scheduling.</p>
+</div></section>
+<section><span class="number">03</span><div><h2 data-number="2" id="approach"><span class="header-section-number">2</span> Approach</h2>
+<h3 data-number="2.1" id="implementation-and-hardware"><span class="header-section-number">2.1</span> Implementation and Hardware</h3>
+<p>We wrote the fusion implementation and serial reference in C++17 and the GPU kernels in CUDA; libpng handles PNG I/O. The project uses exposure sequences from both the OpenCV HDR test dataset <a href="#ref-opencvdata">[2]</a> and the MEF-Net repository, which provides the Corridor sequence <a href="#ref-mefnetdata">[3]</a>. We conducted the project experiments on the GHC machine, equipped with an Intel Core i7-9700 and an NVIDIA GeForce RTX 2080. The CUDA environment used NVIDIA driver 550.67 and CUDA Toolkit 11.7 (<code>nvcc</code> V11.7.99). We use CUDA events for stage intervals, a host wall clock for complete fusion calls, and Nsight Systems for selected execution timelines.</p>
+<h3 data-number="2.2" id="mapping-to-parallel-hardware"><span class="header-section-number">2.2</span> Mapping to Parallel Hardware</h3>
+<p>The CUDA backend stores exposure planes consecutively, with RGB values interleaved within each image. Ordinary one-dimensional kernels use 256 threads per block and grid-stride loops to cover pixels or scalar channel elements. Weight calculation operates across exposure-pixel elements; normalization and blend kernels combine exposures at each pixel or channel. Independent blocks run across the GPU’s multiprocessors, while threads in a warp execute the same kernel on nearby data.</p>
+<p>Gaussian reduction and expansion use separate horizontal and vertical passes, reading and writing device global memory. The experimental horizontal reduction tile assigns up to 64 output positions to a block of 128 threads, cooperatively loads a segment and halo into shared memory, and reuses the loaded values. The rest of the reduction remains a separate vertical pass. The host launches kernels in the default stream; launches within a stream retain their order. Fusion calls default to checked synchronization at stage or batch boundaries, with per-kernel synchronization available for debugging. Host–device copies and allocation operations can still block. The CPU reference is serial rather than a multithreaded CPU baseline.</p>
+<h3 data-number="2.3" id="execution-strategies-memory-aware-planning"><span class="header-section-number">2.3</span> Execution Strategies: Memory-Aware Planning</h3>
+<p>The original CUDA baseline use <strong>resident execution</strong>, where all exposures are uploaded, weights are normalized across the complete bracket, and image and weight pyramids remain on the device through blending. This avoids recomputing weights but makes per-exposure storage grow with <span class="math inline">\(N\)</span>. To support large <span class="math inline">\(N\)</span> within limited memory, we introduce <strong>incremental and batched execution strategies</strong>.</p>
+<p><strong>Incremental and batched execution</strong> processes a subset of exposures at a time, rather than all <span class="math inline">\(N\)</span> simultaneously. Incremental execution uses a batch size of one (<span class="math inline">\(B=1\)</span>), while batched execution allows larger batch sizes (<span class="math inline">\(B&gt;1\)</span>). As the normalized weights depend on the complete sum, <strong>two passes</strong> are required to compute them correctly respecting Equation <a href="#eq:weights" data-reference-type="ref" data-reference="eq:weights">1</a>. The first pass computes unnormalized weights in batches and accumulates their full-resolution sum. The second pass recomputes weights for each batch, divides by the complete sum, builds its pyramids, and adds its contributions to the blended pyramid. The same batch buffers are reused. For fixed dimensions and depth, exposure-dependent storage grows with batch size <span class="math inline">\(B\)</span>, rather than <span class="math inline">\(N\)</span>. Without caching, inputs are uploaded in both passes. Optional input caching retains all uploaded RGB images for the second pass, but still recomputes weights, increasing GPU storage with <span class="math inline">\(N\)</span> to reduce transfers. Figure <a href="#fig:mapping" data-reference-type="ref" data-reference="fig:mapping">2</a> shows the buffer lifetimes and thread mapping for the fused-accumulation path with input caching disabled.</p>
+<figure id="fig:mapping" data-latex-placement="h">
+<img src="docs/imgs/web-gpu-buffer-mapping.png" />
+<figcaption>Figure 2: Resident and batched GPU buffer lifetimes and CUDA thread mapping. Bars show buffer lifetimes. Circular arrows mark storage reused across batches.</figcaption>
+</figure>
+<p>The memory-aware planner estimates requested backend-buffer peaks and compares them with the smaller of the specified budget and currently free GPU memory. It chooses resident execution if the estimate fits; otherwise it chooses the largest estimated fitting batch, or reports an error if one exposure cannot fit. Cached inputs are included when requested.</p>
+<h3 data-number="2.4" id="optimization-process"><span class="header-section-number">2.4</span> Optimization Process</h3>
+<p>We used stage timings and execution traces to decide where to focus rather than assuming that a theoretically attractive optimization would help. The initial profile identified Gaussian and Laplacian construction as major contributors to the GPU interval, while an Nsight Systems timeline exposed frequent device-wide synchronization. We then investigated allocation overhead, neighborhood data movement, Laplacian intermediates, and synchronization as distinct optimization opportunities.</p>
+<h5 data-number="2.4.0.1" id="gpu-buffer-reuse."><span class="header-section-number">2.4.0.1</span> GPU buffer reuse.</h5>
+<p>The resident baseline allocated a horizontal reduction buffer for each Gaussian reduction. Because these temporary buffers are needed sequentially, we changed the implementation to reuse a sufficiently large buffer across exposures and pyramid levels. This reduces calls to both <code>cudaMalloc</code> and <code>cudaFree</code> without changing the computation (<a href="#par:gpu-buffer-reuse">results</a>).</p>
+<h5 data-number="2.4.0.2" id="shared-memory-tiling-and-laplacian-execution."><span class="header-section-number">2.4.0.2</span> Shared-memory tiling and Laplacian execution.</h5>
+<p>The overlapping neighborhoods in Gaussian reduction suggested that a tile in shared memory might reduce repeated global-memory reads. We implemented a tile that cooperatively loads a horizontal segment and its halo, but this approach did not improve the tested Gaussian workloads; we therefore did not treat shared-memory reuse as an automatic win. In parallel, we targeted the Laplacian stage by combining vertical expansion with subtraction, writing the difference directly instead of materializing an expanded image and launching a separate subtraction kernel (<a href="#par:tiling-fusion-results">results</a>).</p>
+<h5 data-number="2.4.0.3" id="kernel-fusion."><span class="header-section-number">2.4.0.3</span> Kernel fusion.</h5>
+<p>The expansion–subtraction path removes an intermediate, but each exposure’s Laplacian contribution still has to be retained for blending. We extended that local optimization by fusing vertical expansion, subtraction, weighting, and accumulation into one operation. This avoids storing a per-exposure Laplacian pyramid in resident execution and a batch-sized Laplacian buffer in incremental execution. Horizontal expansion still uses a scratch buffer, and the coarsest Gaussian level is blended directly. Its measured effects are reported in the <a href="#par:fused-accumulation-results">fusion results</a>.</p>
+<h5 data-number="2.4.0.4" id="synchronization-reduction."><span class="header-section-number">2.4.0.4</span> Synchronization reduction.</h5>
+<p>The execution trace showed synchronization after each kernel even though launches in the default stream already execute in order. We moved checked synchronization to stage or batch boundaries to avoid unnecessary device-wide waits. Copies, allocations, numerical checks, and event waits can still block (<a href="#par:synchronization-results">results</a>).</p>
+</div></section>
+<section><span class="number">04</span><div><h2 data-number="3" id="sec:results"><span class="header-section-number">3</span> Results</h2>
+<h3 data-number="3.1" id="experimental-setup-and-methodology"><span class="header-section-number">3.1</span> Experimental Setup and Methodology</h3>
+<p>The <strong>comprehensive experiment</strong> compares performance on two scenes and resolutions: <strong>Memorial</strong> at <span class="math inline">\(484 \times 714\)</span> pixels with 3, 9, and 16 exposures, and <strong>Corridor</strong> at <span class="math inline">\(3072 \times 2048\)</span> pixels with 3, 5, and 7 exposures. All cases use five pyramid levels and 8-bit RGB PNG inputs; exposure subsets are selected evenly from each lexicographically ordered bracket.</p>
+<p>Each workload compares the serial CPU reference, an original resident CUDA baseline, and the final CUDA implementation under three memory budgets. The original CUDA baseline predates GPU buffer reuse, neighborhood fusion, and stage synchronization. The final implementation uses automatic execution planning, stage synchronization, fused expansion/subtraction, and fused Laplacian accumulation, with input caching disabled. Its budgets are 20, 30, and 160 MiB for Memorial, and 320, 480, and 1400 MiB for Corridor; these select incremental execution with <span class="math inline">\(B=1\)</span>, batched execution with batch size <span class="math inline">\(B=2\)</span>, and resident execution, respectively.</p>
+<p>Each configuration was run in three rounds, rotating the order of the CPU, CUDA baseline, and three final-budget runs. Every run used two warmups and ten measured trials, giving 30 uninstrumented wall-time samples per configuration. Wall time includes fusion, transfers, allocation, and cleanup, but excludes image loading and saving. CPU timings are from the serial reference. Maximum absolute error and RMSE compare final CUDA output with the CPU output across the three rounds. GPU-buffer peaks count requested device buffers and exclude CUDA context, driver, and other-process memory. Ablation-study configurations and protocols are provided in Section <a href="#subsec:optimization-ablations" data-reference-type="ref" data-reference="subsec:optimization-ablations">3.4</a>.</p>
+<h3 data-number="3.2" id="correctness-and-output-quality"><span class="header-section-number">3.2</span> Correctness and Output Quality</h3>
+<p>Across all CUDA configurations in the comprehensive experiment, the maximum absolute error against the serial CPU reference was at most <span class="math inline">\(3.58\times10^{-7}\)</span> and RMSE was at most <span class="math inline">\(2.39\times10^{-8}\)</span> across both scenes and all tested exposure counts. Both remain below the respective tolerances of <span class="math inline">\(2\times10^{-5}\)</span> and <span class="math inline">\(2\times10^{-6}\)</span>. The final CUDA-enabled build passed all the correctness tests on GHC machine. The suite checks weight computation, pyramid construction, blending, and reconstruction, and exercises resident, incremental, and batched execution as well as synchronization, caching, and memory-budget settings.</p>
+<p>Visual inspection (Fig. <a href="#fig:sample-scenes" data-reference-type="ref" data-reference="fig:sample-scenes">3</a>) shows that the Memorial result combines highlight and shadow detail with a generally natural appearance. The Corridor result is also broadly plausible and preserves scene structure, although a few local transitions between regions appear unnatural. These localized artifacts may reflect limitations in the source exposures or in the fusion algorithm’s weighting and multiscale blending. Improving perceptual fusion quality through algorithm changes was outside this project’s scope, which focused on implementing and optimizing the existing pipeline. Thus, close numerical agreement with the CPU reference establishes implementation consistency, but does not by itself guarantee perceptual quality.</p>
+<figure id="fig:sample-scenes" data-latex-placement="h">
+<div class="singlespace">
+<div class="minipage">
+<p><strong>Memorial</strong></p>
+<img src="docs/imgs/milestone-sample.png" style="height:30.0%" />
+</div>
+<div class="minipage">
+<p><strong>Corridor</strong></p>
+<img src="docs/imgs/corridor-output.png" style="height:30.0%" />
+</div>
+</div>
+<figcaption>Figure 3: Fusion examples. Memorial shows representative input exposures and their fused output; Corridor shows all seven input exposures and the fused output. Visual inspection complements, but does not replace, numerical comparisons.</figcaption>
+</figure>
+<h3 data-number="3.3" id="performance-and-scaling"><span class="header-section-number">3.3</span> Performance and Scaling</h3>
+<p>Tables <a href="#tab:performance-memorial" data-reference-type="ref" data-reference="tab:performance-memorial">1</a> and <a href="#tab:performance-corridor" data-reference-type="ref" data-reference="tab:performance-corridor">2</a> present the Memorial and Corridor results, respectively. For each exposure count, the wall-time row compares the serial CPU reference, the original resident CUDA baseline, and the three final CUDA plans; the peak row reports tracked GPU-buffer use for the CUDA configurations.</p>
+<p>For both scenes, runtime increases with exposure count across all configurations. The final resident plan is the fastest of the final plans in all six workloads, achieving <span class="math inline">\(11.2\)</span>–<span class="math inline">\(13.4\times\)</span> the serial CPU speed on Memorial and <span class="math inline">\(13.4\)</span>–<span class="math inline">\(15.3\times\)</span> on Corridor. It is also <span class="math inline">\(1.18\)</span>–<span class="math inline">\(1.40\times\)</span> faster than the original resident CUDA baseline. Figure <a href="#fig:comprehensive-speedup" data-reference-type="ref" data-reference="fig:comprehensive-speedup">4</a> compares both speedups across the tested exposure counts.</p>
+<p>The incremental and batch-2 plans keep their buffer peaks constant as exposure count increases, while resident memory use grows. These lower-budget plans reduce peak buffer use at the cost of longer runtime than the final resident plan; however, batch-2 is not consistently faster than incremental execution. For example, on nine Memorial exposures, the observed wall times ranged from 21.80 to 25.11 ms for incremental and from 21.87 to 26.25 ms for batch-2. On five Corridor exposures, the corresponding ranges were 229.36–249.11 ms and 228.95–250.93 ms.</p>
+<div class="singlespace">
+<div id="tab:performance-memorial">
+<table>
+<caption>Table 1: Memorial results at five levels: median wall time (ms) across 30 samples and tracked GPU-buffer peak (MiB). Columns show serial CPU, original resident CUDA baseline, and final incremental, batch-2, and resident plans.</caption>
+<thead>
+<tr>
+<th style="text-align: center;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: center;">Metric</th>
+<th style="text-align: center;">CPU</th>
+<th style="text-align: center;">Base</th>
+<th style="text-align: center;">Final (Budget = 20 MiB) (<span class="math inline">\(B=1\)</span>)</th>
+<th style="text-align: center;">Final (Budget = 30 MiB) (<span class="math inline">\(B=2\)</span>)</th>
+<th style="text-align: center;">Final (Budget = 160 MiB) (Resident)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">92.56</td>
+<td style="text-align: center;">11.30</td>
+<td style="text-align: center;">9.17</td>
+<td style="text-align: center;">9.45</td>
+<td style="text-align: center;">8.27</td>
+</tr>
+<tr>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">56.99</td>
+<td style="text-align: center;">16.91</td>
+<td style="text-align: center;">25.26</td>
+<td style="text-align: center;">41.18</td>
+</tr>
+<tr>
+<td style="text-align: center;">9</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">250.50</td>
+<td style="text-align: center;">27.58</td>
+<td style="text-align: center;">24.07</td>
+<td style="text-align: center;">23.09</td>
+<td style="text-align: center;">19.93</td>
+</tr>
+<tr>
+<td style="text-align: center;">9</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">138.68</td>
+<td style="text-align: center;">16.91</td>
+<td style="text-align: center;">25.26</td>
+<td style="text-align: center;">91.25</td>
+</tr>
+<tr>
+<td style="text-align: center;">16</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">440.15</td>
+<td style="text-align: center;">46.21</td>
+<td style="text-align: center;">38.35</td>
+<td style="text-align: center;">40.91</td>
+<td style="text-align: center;">32.93</td>
+</tr>
+<tr>
+<td style="text-align: center;">16</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">233.99</td>
+<td style="text-align: center;">16.91</td>
+<td style="text-align: center;">25.26</td>
+<td style="text-align: center;">149.67</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="singlespace">
+<div id="tab:performance-corridor">
+<table>
+<caption>Table 2: Corridor results at five levels: median wall time (ms) across 30 samples and tracked GPU-buffer peak (MiB). Columns show serial CPU, original resident CUDA baseline, and final incremental, batch-2, and resident plans.</caption>
+<thead>
+<tr>
+<th style="text-align: center;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: center;">Metric</th>
+<th style="text-align: center;">CPU</th>
+<th style="text-align: center;">Base</th>
+<th style="text-align: center;">Final (Budget = 320 MiB) (<span class="math inline">\(B=1\)</span>)</th>
+<th style="text-align: center;">Final (Budget = 480 MiB) (<span class="math inline">\(B=2\)</span>)</th>
+<th style="text-align: center;">Final (Budget = 1400 MiB) (Resident)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">1811.54</td>
+<td style="text-align: center;">158.86</td>
+<td style="text-align: center;">156.73</td>
+<td style="text-align: center;">158.88</td>
+<td style="text-align: center;">135.15</td>
+</tr>
+<tr>
+<td style="text-align: center;">3</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">1037.25</td>
+<td style="text-align: center;">307.78</td>
+<td style="text-align: center;">459.66</td>
+<td style="text-align: center;">749.53</td>
+</tr>
+<tr>
+<td style="text-align: center;">5</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">2900.23</td>
+<td style="text-align: center;">235.02</td>
+<td style="text-align: center;">239.57</td>
+<td style="text-align: center;">236.74</td>
+<td style="text-align: center;">195.84</td>
+</tr>
+<tr>
+<td style="text-align: center;">5</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">1532.81</td>
+<td style="text-align: center;">307.78</td>
+<td style="text-align: center;">459.66</td>
+<td style="text-align: center;">1053.28</td>
+</tr>
+<tr>
+<td style="text-align: center;">7</td>
+<td style="text-align: center;">Wall (ms)</td>
+<td style="text-align: center;">3933.10</td>
+<td style="text-align: center;">305.63</td>
+<td style="text-align: center;">304.29</td>
+<td style="text-align: center;">310.02</td>
+<td style="text-align: center;">257.13</td>
+</tr>
+<tr>
+<td style="text-align: center;">7</td>
+<td style="text-align: center;">Peak (MiB)</td>
+<td style="text-align: center;">–</td>
+<td style="text-align: center;">2028.38</td>
+<td style="text-align: center;">307.78</td>
+<td style="text-align: center;">459.66</td>
+<td style="text-align: center;">1357.03</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<figure id="fig:comprehensive-speedup" data-latex-placement="h">
+<img src="docs/imgs/web-comprehensive-speedup.png" style="width:95.0%" />
+<figcaption>Figure 4: Speedup of final resident CUDA execution over the serial CPU and original resident CUDA baselines. Each ratio is the baseline median wall time divided by the final resident median for the same workload. The two panels use different vertical scales; the dashed line marks parity.</figcaption>
+</figure>
+<p>One possible explanation is that increasing the batch size does not eliminate the two passes or all per-exposure work: inputs are still uploaded separately, and Gaussian pyramid reductions are performed one exposure at a time. Any savings from processing fewer batches may therefore be offset by the larger working set and other execution costs.</p>
+<h5 data-number="3.3.0.1" id="resident-compute-interval."><span class="header-section-number">3.3.0.1</span> Resident compute interval.</h5>
+<p>We separately compared the original CUDA baseline and final CUDA implementation over the same six workloads, both in resident mode. The baseline uses its original per-kernel synchronization; the final implementation enables buffer reuse, fused neighborhoods, fused Laplacian accumulation, and stage synchronization, with input caching off. Table <a href="#tab:resident-compute" data-reference-type="ref" data-reference="tab:resident-compute">3</a> reports the median of 20 CUDA event intervals per configuration and the ratio of those medians.</p>
+<div class="singlespace">
+<div id="tab:resident-compute">
+<table>
+<caption>Table 3: Resident CUDA compute intervals, measured after input upload and before final output download. Times are medians in milliseconds; speedup is the baseline median divided by the final median.</caption>
+<thead>
+<tr>
+<th style="text-align: left;">Scene</th>
+<th style="text-align: right;">Exposures</th>
+<th style="text-align: right;">Baseline (ms)</th>
+<th style="text-align: right;">Final (ms)</th>
+<th style="text-align: right;">Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Memorial</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">3.544</td>
+<td style="text-align: right;">1.501</td>
+<td style="text-align: right;"><span class="math inline">\(2.36\times\)</span></td>
+</tr>
+<tr>
+<td style="text-align: left;">Memorial</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">6.870</td>
+<td style="text-align: right;">3.243</td>
+<td style="text-align: right;"><span class="math inline">\(2.12\times\)</span></td>
+</tr>
+<tr>
+<td style="text-align: left;">Memorial</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">11.198</td>
+<td style="text-align: right;">4.975</td>
+<td style="text-align: right;"><span class="math inline">\(2.25\times\)</span></td>
+</tr>
+<tr>
+<td style="text-align: left;">Corridor</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">24.477</td>
+<td style="text-align: right;">15.856</td>
+<td style="text-align: right;"><span class="math inline">\(1.54\times\)</span></td>
+</tr>
+<tr>
+<td style="text-align: left;">Corridor</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">37.337</td>
+<td style="text-align: right;">22.532</td>
+<td style="text-align: right;"><span class="math inline">\(1.66\times\)</span></td>
+</tr>
+<tr>
+<td style="text-align: left;">Corridor</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">48.102</td>
+<td style="text-align: right;">29.180</td>
+<td style="text-align: right;"><span class="math inline">\(1.65\times\)</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<p>The event interval includes the kernels and any intervening allocation, synchronization, small validation-flag transfers, and GPU idle time. The final implementation is <span class="math inline">\(1.54\)</span>–<span class="math inline">\(2.36\times\)</span> faster in this interval, compared with <span class="math inline">\(1.19\)</span>–<span class="math inline">\(1.40\times\)</span> on the uninstrumented end-to-end wall medians in this separate experiment. Costs outside the interval, including input validation and image transfers, reduce the end-to-end benefit. The 16-exposure Memorial baseline interval ranged from 11.001 to 19.271 ms, illustrating run-to-run variation.</p>
+<h3 data-number="3.4" id="subsec:optimization-ablations"><span class="header-section-number">3.4</span> Optimization Ablations and Memory Trade-offs</h3>
+<h5 data-number="3.4.0.1" id="par:gpu-buffer-reuse"><span class="header-section-number">3.4.0.1</span> GPU buffer reuse.</h5>
+<p>Table <a href="#tab:gaussian-reuse" data-reference-type="ref" data-reference="tab:gaussian-reuse">4</a> compares Gaussian scratch reuse with a previously saved baseline. At five levels, reuse reduces allocation counts and both Gaussian event intervals and wall times for the two exposure counts. The tracked buffer peak remains unchanged, indicating that fewer allocations did not reduce peak buffer use in these cases. At one level, allocation counts are unchanged, yet wall time differs substantially for three exposures. Because the baseline was recorded in a separate run, run-to-run variation limits attribution of timing differences to buffer reuse. Recorded numerical errors are unchanged in all four cases.</p>
+<div id="tab:gaussian-reuse">
+<table>
+<caption>Table 4: Gaussian scratch reuse on Memorial. Paired values show baseline and reuse, respectively; wall and Gaussian event times are in milliseconds. The tracked GPU-buffer peak (MiB) is unchanged between configurations.</caption>
+<thead>
+<tr>
+<th style="text-align: right;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: right;">Levels</th>
+<th style="text-align: right;">Wall</th>
+<th style="text-align: right;">Gaussian</th>
+<th style="text-align: right;">Allocations</th>
+<th style="text-align: right;">Peak</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><span class="math inline">\(15.522 \rightarrow 6.950\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(0.003 \rightarrow 0.002\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(6 \rightarrow 6\)</span></td>
+<td style="text-align: right;">35.593</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;"><span class="math inline">\(10.882 \rightarrow 9.779\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(1.444 \rightarrow 0.681\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(74 \rightarrow 51\)</span></td>
+<td style="text-align: right;">56.992</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><span class="math inline">\(18.638 \rightarrow 18.381\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(0.002 \rightarrow 0.002\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(6 \rightarrow 6\)</span></td>
+<td style="text-align: right;">98.870</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;"><span class="math inline">\(26.298 \rightarrow 23.968\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(1.875 \rightarrow 1.635\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(146 \rightarrow 75\)</span></td>
+<td style="text-align: right;">138.684</td>
+</tr>
+</tbody>
+</table>
+</div>
+<h5 data-number="3.4.0.2" id="par:tiling-fusion-results"><span class="header-section-number">3.4.0.2</span> Tiling and fusion.</h5>
+<p>Table <a href="#tab:neighborhood" data-reference-type="ref" data-reference="tab:neighborhood">5</a> compares four variants in the same experiment. Tiling alone increased the Gaussian interval for both exposure counts, whereas fusion alone produced the lowest wall time and saved four allocations. Combining tiling with fusion was slower than fusion alone. One possibility is that the cost of loading tiles and coordinating threads outweighed the benefit of reuse, but the available measurements do not establish the cause. Recorded errors and peak memory were unchanged.</p>
+<div id="tab:neighborhood">
+<table>
+<caption>Table 5: Same-run neighborhood ablation, Memorial, five levels. All variants include scratch reuse. Times are milliseconds.</caption>
+<thead>
+<tr>
+<th style="text-align: right;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: left;">Variant</th>
+<th style="text-align: right;">Gaussian</th>
+<th style="text-align: right;">Laplacian</th>
+<th style="text-align: right;">Wall</th>
+<th style="text-align: right;">Allocations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">0.680</td>
+<td style="text-align: right;">0.918</td>
+<td style="text-align: right;">9.246</td>
+<td style="text-align: right;">51</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Tiled</td>
+<td style="text-align: right;">0.768</td>
+<td style="text-align: right;">0.916</td>
+<td style="text-align: right;">9.312</td>
+<td style="text-align: right;">51</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">0.682</td>
+<td style="text-align: right;">0.698</td>
+<td style="text-align: right;">9.041</td>
+<td style="text-align: right;">47</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Tiled + fused</td>
+<td style="text-align: right;">0.767</td>
+<td style="text-align: right;">0.679</td>
+<td style="text-align: right;">9.091</td>
+<td style="text-align: right;">47</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">1.627</td>
+<td style="text-align: right;">2.164</td>
+<td style="text-align: right;">21.958</td>
+<td style="text-align: right;">75</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Tiled</td>
+<td style="text-align: right;">1.726</td>
+<td style="text-align: right;">2.081</td>
+<td style="text-align: right;">21.813</td>
+<td style="text-align: right;">75</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">1.508</td>
+<td style="text-align: right;">1.563</td>
+<td style="text-align: right;">21.023</td>
+<td style="text-align: right;">71</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Tiled + fused</td>
+<td style="text-align: right;">1.728</td>
+<td style="text-align: right;">1.566</td>
+<td style="text-align: right;">21.277</td>
+<td style="text-align: right;">71</td>
+</tr>
+</tbody>
+</table>
+</div>
+<h5 data-number="3.4.0.3" id="par:fused-accumulation-results"><span class="header-section-number">3.4.0.3</span> Fused Laplacian accumulation.</h5>
+<p>Table <a href="#tab:fused-accumulation" data-reference-type="ref" data-reference="tab:fused-accumulation">6</a> compares the original storage path with fused accumulation in separate resident and incremental experiments. Both use Memorial, five levels, stage synchronization, fused neighborhoods, and input caching off. For each configuration, three runs alternated the order off/on, on/off, and off/on; each run used two warmups and ten measured trials. The table shows the median across all 30 wall-time samples.</p>
+<div id="tab:fused-accumulation">
+<table>
+<caption>Table 6: Fused Laplacian accumulation ablation on Memorial. Wall times are in milliseconds; peaks are requested GPU buffers in MiB.</caption>
+<thead>
+<tr>
+<th style="text-align: right;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: left;">Execution</th>
+<th style="text-align: right;">Wall off</th>
+<th style="text-align: right;">Wall on</th>
+<th style="text-align: right;">Peak off</th>
+<th style="text-align: right;">Peak on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: right;">8.682</td>
+<td style="text-align: right;">7.858</td>
+<td style="text-align: right;">56.992</td>
+<td style="text-align: right;">41.181</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: right;">20.800</td>
+<td style="text-align: right;">18.540</td>
+<td style="text-align: right;">138.684</td>
+<td style="text-align: right;">91.252</td>
+</tr>
+<tr>
+<td style="text-align: right;">14</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: right;">30.098</td>
+<td style="text-align: right;">27.537</td>
+<td style="text-align: right;">206.760</td>
+<td style="text-align: right;">132.978</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: right;">9.487</td>
+<td style="text-align: right;">9.120</td>
+<td style="text-align: right;">20.866</td>
+<td style="text-align: right;">16.911</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: right;">23.705</td>
+<td style="text-align: right;">23.114</td>
+<td style="text-align: right;">20.866</td>
+<td style="text-align: right;">16.911</td>
+</tr>
+<tr>
+<td style="text-align: right;">14</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: right;">35.861</td>
+<td style="text-align: right;">34.937</td>
+<td style="text-align: right;">20.866</td>
+<td style="text-align: right;">16.911</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Fusion reduced both wall time and peak buffers in both execution modes, with larger gains in resident execution. The resident fused path also reuses horizontal scratch within each level, so its improvement cannot be attributed to kernel fusion alone. The nine-exposure resident baseline varied more between runs. Across these cases, maximum absolute CUDA-versus-CPU error was at most <span class="math inline">\(3.58\times10^{-7}\)</span> in both modes, and the generated PNGs were byte-identical between off and on for each input set.</p>
+<p>The fused vertical expansion, subtraction, and blending are charged to the Laplacian stage, so individual stage timings are not directly comparable to the original path.</p>
+<h5 data-number="3.4.0.4" id="resident-versus-incremental."><span class="header-section-number">3.4.0.4</span> Resident versus incremental.</h5>
+<p>In a separate five-level experiment with fused neighborhoods and caching off, incremental execution held peak requested buffers to 20.866 MiB for all three exposure counts in Table <a href="#tab:incremental" data-reference-type="ref" data-reference="tab:incremental">7</a>. At 14 exposures this is an 89.9% reduction, with a 12.0% wall-time increase. The individual contributions of repeated uploads and weight calculation to this difference have not been isolated.</p>
+<div id="tab:incremental">
+<table>
+<caption>Table 7: Resident versus incremental, Memorial, five levels, fused neighborhood, caching off. Peak means requested GPU buffers.</caption>
+<thead>
+<tr>
+<th style="text-align: right;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: right;">Resident ms</th>
+<th style="text-align: right;">Incremental ms</th>
+<th style="text-align: right;">Resident MiB</th>
+<th style="text-align: right;">Incremental MiB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">9.009</td>
+<td style="text-align: right;">9.211</td>
+<td style="text-align: right;">56.992</td>
+<td style="text-align: right;">20.866</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">21.069</td>
+<td style="text-align: right;">23.188</td>
+<td style="text-align: right;">138.684</td>
+<td style="text-align: right;">20.866</td>
+</tr>
+<tr>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">31.275</td>
+<td style="text-align: right;">35.031</td>
+<td style="text-align: right;">206.760</td>
+<td style="text-align: right;">20.866</td>
+</tr>
+</tbody>
+</table>
+</div>
+<h5 data-number="3.4.0.5" id="batch-size-and-planner."><span class="header-section-number">3.4.0.5</span> Batch size and planner.</h5>
+<p>A later 14-exposure sweep used 12 rounds, three warmups and five trials per configuration, stage synchronization, fused neighborhoods, and no cache. The median of per-round wall medians was nearly identical for batch 1 and batch 2, while batches 7 and 14 were slower and used more memory. Resident execution was fastest in this sweep but had the largest buffer peak. In separate budget runs, the planner selected batch 1, batch 7, or resident as the available budget increased. These experiments show that the planner finds a feasible mode, not necessarily the fastest feasible mode; timing variation also matters when comparing close results.</p>
+<h5 data-number="3.4.0.6" id="par:synchronization-results"><span class="header-section-number">3.4.0.6</span> Synchronization.</h5>
+<p>Table <a href="#tab:sync" data-reference-type="ref" data-reference="tab:sync">8</a> summarizes the rotated synchronization ablation. The reported improvement is the median of paired per-round percentage changes. In separate single Nsight Systems profiles of three exposures, device-wide synchronization calls fell from 104 to zero when stage synchronization was enabled, with 6 resident or 7 incremental stream synchronization calls instead; kernel launches remained 104 and 129, respectively. Synchronization API time includes waiting for GPU work and profiling effects and therefore is not pure CPU overhead.</p>
+<div id="tab:sync">
+<table>
+<caption>Table 8: Kernel versus stage synchronization: Memorial, five levels. Values are medians of eight per-round wall-time medians in milliseconds; paired improvement is the median of per-round improvements.</caption>
+<thead>
+<tr>
+<th style="text-align: right;"><span class="math inline">\(N\)</span></th>
+<th style="text-align: left;">Execution</th>
+<th style="text-align: left;">Neighborhood</th>
+<th style="text-align: right;">Kernel</th>
+<th style="text-align: right;">Stage</th>
+<th style="text-align: right;">Improvement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">9.308</td>
+<td style="text-align: right;">8.921</td>
+<td style="text-align: right;">4.10%</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">9.090</td>
+<td style="text-align: right;">8.724</td>
+<td style="text-align: right;">4.09%</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">9.673</td>
+<td style="text-align: right;">9.154</td>
+<td style="text-align: right;">5.71%</td>
+</tr>
+<tr>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">9.520</td>
+<td style="text-align: right;">9.083</td>
+<td style="text-align: right;">4.58%</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">21.740</td>
+<td style="text-align: right;">20.758</td>
+<td style="text-align: right;">4.57%</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Resident</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">21.301</td>
+<td style="text-align: right;">20.373</td>
+<td style="text-align: right;">4.53%</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: left;">Baseline</td>
+<td style="text-align: right;">23.694</td>
+<td style="text-align: right;">22.472</td>
+<td style="text-align: right;">5.22%</td>
+</tr>
+<tr>
+<td style="text-align: right;">9</td>
+<td style="text-align: left;">Incremental</td>
+<td style="text-align: left;">Fused</td>
+<td style="text-align: right;">23.374</td>
+<td style="text-align: right;">22.172</td>
+<td style="text-align: right;">5.10%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Together, the ablations show that the optimizations address different costs, while execution strategies trade runtime against memory use.</p>
+<h3 data-number="3.5" id="bottlenecks-and-deeper-analysis"><span class="header-section-number">3.5</span> Bottlenecks and Deeper Analysis</h3>
+<h5 data-number="3.5.0.1" id="end-to-end-time-breakdown."><span class="header-section-number">3.5.0.1</span> End-to-end time breakdown.</h5>
+<p>Table <a href="#tab:wall-breakdown" data-reference-type="ref" data-reference="tab:wall-breakdown">9</a> divides instrumented final resident fusion calls for the three- and largest-exposure cases from Section 3.3 into host wall-clock intervals. Each percentage is the sum of a component’s 20 sample times divided by the sum of the corresponding complete call times. Setup includes planning, initial device allocations, and unmarked time; later allocations are included in the stage that performs them.</p>
+<div id="tab:wall-breakdown">
+<table>
+<caption>Table 9: Resident CUDA fusion wall-time breakdown. Entries are percentages of total measured time, except the mean complete call time in milliseconds. Image loading and saving are excluded from wall time.</caption>
+<thead>
+<tr>
+<th style="text-align: left;">Component</th>
+<th style="text-align: right;">Memorial 3</th>
+<th style="text-align: right;">Memorial 16</th>
+<th style="text-align: right;">Corridor 3</th>
+<th style="text-align: right;">Corridor 7</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Input validation</td>
+<td style="text-align: right;">39.1</td>
+<td style="text-align: right;">50.6</td>
+<td style="text-align: right;">41.6</td>
+<td style="text-align: right;">50.9</td>
+</tr>
+<tr>
+<td style="text-align: left;">Setup and initial allocation</td>
+<td style="text-align: right;">2.6</td>
+<td style="text-align: right;">0.7</td>
+<td style="text-align: right;">0.3</td>
+<td style="text-align: right;">0.2</td>
+</tr>
+<tr>
+<td style="text-align: left;">Input upload</td>
+<td style="text-align: right;">15.0</td>
+<td style="text-align: right;">22.3</td>
+<td style="text-align: right;">16.5</td>
+<td style="text-align: right;">20.4</td>
+</tr>
+<tr>
+<td style="text-align: left;">Weights and normalization</td>
+<td style="text-align: right;">3.0</td>
+<td style="text-align: right;">2.3</td>
+<td style="text-align: right;">1.7</td>
+<td style="text-align: right;">2.0</td>
+</tr>
+<tr>
+<td style="text-align: left;">Gaussian pyramids</td>
+<td style="text-align: right;">5.0</td>
+<td style="text-align: right;">4.7</td>
+<td style="text-align: right;">2.4</td>
+<td style="text-align: right;">2.8</td>
+</tr>
+<tr>
+<td style="text-align: left;">Laplacian and blend</td>
+<td style="text-align: right;">6.2</td>
+<td style="text-align: right;">6.1</td>
+<td style="text-align: right;">4.6</td>
+<td style="text-align: right;">5.1</td>
+</tr>
+<tr>
+<td style="text-align: left;">Reconstruction</td>
+<td style="text-align: right;">7.2</td>
+<td style="text-align: right;">2.0</td>
+<td style="text-align: right;">3.7</td>
+<td style="text-align: right;">1.9</td>
+</tr>
+<tr>
+<td style="text-align: left;">Output and download</td>
+<td style="text-align: right;">9.1</td>
+<td style="text-align: right;">2.2</td>
+<td style="text-align: right;">20.5</td>
+<td style="text-align: right;">10.7</td>
+</tr>
+<tr>
+<td style="text-align: left;">Cleanup</td>
+<td style="text-align: right;">12.7</td>
+<td style="text-align: right;">9.0</td>
+<td style="text-align: right;">8.7</td>
+<td style="text-align: right;">6.1</td>
+</tr>
+<tr>
+<td style="text-align: left;">Mean wall (ms)</td>
+<td style="text-align: right;">7.54</td>
+<td style="text-align: right;">31.51</td>
+<td style="text-align: right;">130.44</td>
+<td style="text-align: right;">249.72</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Input validation, a CPU scan for finite values in <span class="math inline">\([0,1]\)</span>, is the largest region; upload, output, and cleanup also account for substantial time. These intervals include launches, allocations, synchronization, and waits, not just GPU kernel time. The paired median difference between instrumented and uninstrumented calls was <span class="math inline">\(-0.09\%\)</span> to <span class="math inline">\(0.05\%\)</span>, though measurement perturbation cannot be ruled out.</p>
+<h5 data-number="3.5.0.2" id="kernel-work-and-parallelism."><span class="header-section-number">3.5.0.2</span> Kernel work and parallelism.</h5>
+<p>In single resident timelines for 16 Memorial and seven Corridor exposures, reduction, expansion, and fused expansion–accumulation accounted for 86.3% and 81.3% of summed GPU kernel durations, respectively. Nsight Compute profiles of selected reduction launches show that parallelism changes with level size: fine and coarse levels achieved 86.1% and 24.3% active-warps occupancy for Memorial, versus 87.4% and 83.7% for Corridor. These individual replayed launches suggest coarse levels can underutilize the GPU for the smaller image; they do not measure the cost of dependencies between levels.</p>
+<p>For the same fine-level reduction launches, DRAM throughput was 53.1% and 61.3% of measured peak for Memorial and Corridor; fused accumulation reached 63.3% and 71.2%. This suggests substantial memory traffic but does not prove that the kernels or pipeline are memory-bound. The approximately 30–32 threads executed per warp instruction are not a direct measure of branch divergence. Controlled tests to distinguish divergence, memory bandwidth, and computation costs are left for future work.</p>
+<h5 data-number="3.5.0.3" id="transfers-and-synchronization."><span class="header-section-number">3.5.0.3</span> Transfers and synchronization.</h5>
+<p>Table <a href="#tab:bottleneck-cache" data-reference-type="ref" data-reference="tab:bottleneck-cache">10</a> compares incremental execution with and without input caching in separate runs from Section 3.3. Each wall time is the median of 15 uninstrumented samples; improvements are medians of three per-round paired comparisons. All cases use five levels, stage synchronization, fused neighborhoods, and fused accumulation.</p>
+<div id="tab:bottleneck-cache">
+<table>
+<caption>Table 10: Final incremental execution with input caching off and on. Wall time is in ms; peak is tracked GPU buffers in MiB. Improvement is the median paired per-round wall-time reduction.</caption>
+<thead>
+<tr>
+<th style="text-align: left;">Workload</th>
+<th style="text-align: right;">Wall off</th>
+<th style="text-align: right;">Wall on</th>
+<th style="text-align: right;">Peak off</th>
+<th style="text-align: right;">Peak on</th>
+<th style="text-align: right;">Improvement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Memorial, 3</td>
+<td style="text-align: right;">9.93</td>
+<td style="text-align: right;">8.06</td>
+<td style="text-align: right;">16.91</td>
+<td style="text-align: right;">24.82</td>
+<td style="text-align: right;">19.8%</td>
+</tr>
+<tr>
+<td style="text-align: left;">Memorial, 16</td>
+<td style="text-align: right;">40.23</td>
+<td style="text-align: right;">32.24</td>
+<td style="text-align: right;">16.91</td>
+<td style="text-align: right;">76.23</td>
+<td style="text-align: right;">19.5%</td>
+</tr>
+<tr>
+<td style="text-align: left;">Corridor, 3</td>
+<td style="text-align: right;">157.07</td>
+<td style="text-align: right;">138.27</td>
+<td style="text-align: right;">307.78</td>
+<td style="text-align: right;">451.78</td>
+<td style="text-align: right;">11.9%</td>
+</tr>
+<tr>
+<td style="text-align: left;">Corridor, 7</td>
+<td style="text-align: right;">317.20</td>
+<td style="text-align: right;">258.36</td>
+<td style="text-align: right;">307.78</td>
+<td style="text-align: right;">739.78</td>
+<td style="text-align: right;">17.1%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Caching improved all three paired rounds for each workload, at the cost of a higher buffer peak. In separate single Nsight Systems traces of seven Corridor exposures, caching halved uploaded data from 1,056.96 to 528.48 MB and reduced upload time from 122.12 to 53.71 ms. Both paths still recompute weights, so this supports a transfer contribution without isolating pure PCIe cost or explaining the entire resident–incremental difference.</p>
+<p>We also repeated the synchronization ablation on the final fused-accumulation build with caching off. For three and 14 Memorial exposures, eight rotated rounds with three trials each gave median paired improvements of about 4%–6% from per-kernel to stage synchronization across resident and incremental execution. Some individual rounds went in the opposite direction.</p>
+<h5 data-number="3.5.0.4" id="implications."><span class="header-section-number">3.5.0.4</span> Implications.</h5>
+<p>Eliminating all input-validation time for Corridor 7 would give at most about <span class="math inline">\(2.03\times\)</span> improvement if all other costs were unchanged; this is an illustrative upper bound, not an observed speedup. Similarly, the end-to-end benefit of reducing pyramid costs is limited by their smaller wall-time shares.</p>
+<h3 data-number="3.6" id="goals-limitations-and-future-work"><span class="header-section-number">3.6</span> Goals, Limitations, and Future Work</h3>
+<p>The project achieved its main implementation goals: a CUDA pipeline that agrees numerically with the serial CPU reference, targeted optimizations, and memory-budgeted execution for inputs that do not fit the resident plan.</p>
+<p>The GPU substantially outperformed the serial CPU reference, but without an optimized multicore or vectorized CPU comparison, we cannot determine whether it would outperform a parallel CPU implementation. The two scenes also differ in content as well as resolution, so they do not form a controlled resolution-scaling experiment.</p>
+<p>Future work should compare against a parallel CPU implementation, test more scenes and controlled resolutions, and validate planner estimates beyond the tested workloads. Parallel or vectorized input validation, or avoiding repeat validation for genuinely immutable, already-validated inputs, could reduce validation cost while preserving the input contract. Profiling additional workloads and measuring transfer overlap with double buffering would help determine whether transfer, synchronization, or level-specific kernel tuning offers the best next improvement.</p>
+</div></section>
+<section><span class="number">05</span><div><h2 class="unnumbered" id="references">References</h2>
+<ol>
+<li><div id="ref-mertens2007">
+
+</div>
+<p>Tom Mertens, Jan Kautz, and Frank Van Reeth. “Exposure Fusion.” <em>Pacific Graphics</em>, 2007. <a href="https://www.tommertens.com/old-academic/papers/exposure_fusion_reduced.pdf" class="uri">https://www.tommertens.com/old-academic/papers/exposure_fusion_reduced.pdf</a></p></li>
+<li><div id="ref-opencvdata">
+
+</div>
+<p>OpenCV. “HDR Exposure Test Images.” OpenCV Extra repository. <a href="https://github.com/opencv/opencv_extra/tree/4.x/testdata/cv/hdr/exposures" class="uri">https://github.com/opencv/opencv_extra/tree/4.x/testdata/cv/hdr/exposures</a></p></li>
+<li><div id="ref-mefnetdata">
+
+</div>
+<p>Ma, Kede, et al. “Deep Guided Learning for Fast Multi-Exposure Image Fusion (MEF-Net).” Official implementation repository; includes the Corridor exposure sequence. <a href="https://github.com/makedede/MEFNet/tree/master" class="uri">https://github.com/makedede/MEFNet/tree/master</a></p></li>
+<li><div id="ref-libpng">
+
+</div>
+<p>The libpng project. “libpng: The Official PNG Reference Library.” <a href="http://www.libpng.org/pub/png/libpng.html" class="uri">http://www.libpng.org/pub/png/libpng.html</a></p></li>
+<li><div id="ref-nsys">
+
+</div>
+<p>NVIDIA. “Nsight Systems User Guide.” <a href="https://docs.nvidia.com/nsight-systems/UserGuide/index.html" class="uri">https://docs.nvidia.com/nsight-systems/UserGuide/index.html</a></p></li>
+<li><div id="ref-ncu">
+
+</div>
+<p>NVIDIA. “Nsight Compute CLI User Guide.” <a href="https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html" class="uri">https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html</a></p></li>
+</ol>
+</div></section>
+<section><span class="number">06</span><div><h2 class="unnumbered" id="work-by-each-student-and-distribution-of-credit">Work by Each Student and Distribution of Credit</h2>
+<ul>
+<li><p><strong>Estella Xie (50%).</strong> Helped design the quality-weight and normalization stages. Implemented Gaussian scratch-buffer reuse, shared-memory tiling, and fusion of vertical expansion with Laplacian subtraction. Implemented two-pass incremental and batched execution and the memory-budget planner. Extended the experiment driver for comparison runs and evaluated scratch reuse, neighborhood variants, and the runtime–memory trade-offs of incremental execution and budget-based planning. Contributed to the project website and milestone write-up and ran the final matched CPU/CUDA benchmark and validation on GHC machine.</p></li>
+<li><p><strong>Junhao Li (50%).</strong> Implemented the serial CPU reference and original resident CUDA pipeline, including pyramid construction, blending, and reconstruction. Built the command-line application, added JPEG input support, and developed baseline correctness tests and benchmarking and profiling tools. Implemented and evaluated stage-level synchronization, optional GPU input caching, and fused Laplacian accumulation. Ran the synchronization, batch-size, input-cache, and fused-accumulation sweeps and contributed the algorithm specification, project website, and milestone and final report drafts.</p></li>
+</ul>
+</div></section></article></div></main><footer>Estella Xie &amp; Junhao Li · 15-618 · CUDA-Accelerated Multi-Exposure Image Fusion</footer></body></html>

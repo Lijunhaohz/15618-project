@@ -2,3 +2,4 @@
 :is(article h3,article h4,article h5,article h6){line-height:1.4;margin:24px 0 12px}article hr{border:0;border-top:1px solid var(--line);margin:24px 0}article blockquote{margin:20px 0;padding:4px 20px;border-left:3px solid var(--green);color:var(--muted)}article blockquote p:last-child{margin-bottom:0}
 .project-url p{margin:0}.project-url strong{font-size:9px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
 article pre,.math-display{overflow-x:auto}article pre{padding:16px;background:#edf0e7;line-height:1.5}article figure{margin:24px 0}article figure img{max-width:100%;height:auto}article figcaption{font-size:12px;color:var(--muted)}
+.final-report article table{display:block;max-width:100%;overflow-x:auto}.final-report article caption{text-align:left;font-size:12px;color:var(--muted);margin:16px 0}.final-report article mjx-container[display="true"]{max-width:100%;overflow-x:auto;overflow-y:hidden}.final-report article a{overflow-wrap:anywhere}

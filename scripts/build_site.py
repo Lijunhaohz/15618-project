@@ -1,7 +1,11 @@
-"""Build the project website from its Markdown documents."""
+"""Build the project website from its report documents."""
+import argparse
 import html
+import os
 import re
 import posixpath
+import shutil
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,7 +168,8 @@ def build(source_path, output_path, label):
     tabs = []
     for href, name, active in [('index.html', 'Proposal', is_proposal),
                                ('milestone.html', 'Milestone Report', is_milestone),
-                               ('algorithm.html', 'Algorithm Specification', is_algorithm)]:
+                               ('algorithm.html', 'Algorithm Specification', is_algorithm),
+                               ('final.html', 'Final Report', False)]:
         text = '<strong>' + name + '</strong>' if active else name
         current = ' aria-current="page"' if active else ''
         tabs.append('<a href="' + href + '"' + current + '>' + text + '</a>')
@@ -192,8 +197,108 @@ def build(source_path, output_path, label):
     print('Built ' + output_path + ' from ' + source_path)
 
 
+def build_final_report():
+    source_path = ROOT / 'docs/final_report.tex'
+    source = source_path.read_text()
+    bibliography = re.search(r'\\begin\{thebibliography\}\{[^}]+\}(.*?)\\end\{thebibliography\}', source, re.S)
+    if not bibliography:
+        raise ValueError('Final report bibliography not found')
+    keys = re.findall(r'\\bibitem\{([^}]+)\}', bibliography[1])
+    citations = {key: index for index, key in enumerate(keys, 1)}
+
+    def citation(match):
+        return ', '.join(r'\hyperlink{ref-' + key + '}{[' + str(citations[key]) + ']}'
+                         for key in match[1].split(','))
+
+    source = re.sub(r'\\cite\{([^}]+)\}', citation, source)
+    bibliography = re.sub(r'\\bibitem\{([^}]+)\}',
+                          lambda match: r'\item \hypertarget{ref-' + match[1] + '}{}',
+                          bibliography[1])
+    source = re.sub(r'\\begin\{thebibliography\}\{[^}]+\}.*?\\end\{thebibliography\}',
+                    lambda match: r'\section*{References}' + '\n' + r'\begin{enumerate}'
+                    + bibliography + r'\end{enumerate}', source, flags=re.S)
+
+    table_break = r'\vspace{0.75em}'
+    if source.count(table_break) != 1:
+        raise ValueError('Expected the two performance tables in one LaTeX table')
+    source = source.replace(table_break, r'\end{singlespace}\end{table}' + '\n'
+                            + r'\begin{table}[h]\centering\begin{singlespace}\small')
+    source = re.sub(r'\\shortstack\{\\scriptsize\s+([^{}]*?)\\\\\\scriptsize\s+([^{}]*?)\}',
+                    lambda match: match[1].strip() + ' (' + match[2].strip() + ')', source)
+
+    for image in ('gpu-buffer-mapping', 'comprehensive-speedup'):
+        pdf = ROOT / 'docs/imgs' / (image + '.pdf')
+        png = ROOT / 'docs/imgs' / ('web-' + image + '.png')
+        if shutil.which('pdftoppm'):
+            subprocess.run(['pdftoppm', '-png', '-singlefile', '-r', '144', str(pdf),
+                            str(png.with_suffix(''))], check=True)
+        elif shutil.which('sips'):
+            subprocess.run(['sips', '-s', 'format', 'png', str(pdf), '--out', str(png)],
+                           check=True, stdout=subprocess.DEVNULL)
+        else:
+            raise RuntimeError('Building the final report requires pdftoppm or sips')
+        source = source.replace('imgs/' + image + '.pdf', 'imgs/web-' + image + '.png')
+
+    pandoc = os.environ.get('PANDOC', 'pandoc')
+    body = subprocess.run([pandoc, '-f', 'latex', '-t', 'html', '--mathjax',
+                           '--shift-heading-level-by=1', '--number-sections', '--wrap=none'],
+                          input=source, text=True, capture_output=True, check=True).stdout
+    body = body.replace('src="imgs/', 'src="docs/imgs/')
+    equations = re.findall(r'\\begin\{equation\}(.*?)\\end\{equation\}', source, re.S)
+    for index, equation in enumerate(equations, 1):
+        label = re.search(r'\\label\{([^}]+)\}', equation)
+        if label:
+            body = re.sub(r'<span class="math display">(?=\\\[\\begin\{equation\}[^<]*?\\label\{'
+                          + re.escape(label[1]) + r'\})',
+                          '<span class="math display" id="' + html.escape(label[1], quote=True) + '">',
+                          body, count=1)
+            body = body.replace('[' + label[1] + ']</a>', str(index) + '</a>')
+    for tag, name in (('figcaption', 'Figure'), ('caption', 'Table')):
+        counter = iter(range(1, 1000))
+        body = re.sub('<' + tag + '>', lambda match: match[0] + name + ' '
+                      + str(next(counter)) + ': ', body)
+    parts = re.split(r'(?=<h2\b)', body)
+    navigation, sections = [], []
+    for part in parts:
+        heading = re.match(r'<h2[^>]*\bid="([^"]+)"[^>]*>(.*?)</h2>', part, re.S)
+        if not heading:
+            if part.strip():
+                raise ValueError('Unexpected content before final report heading')
+            continue
+        navigation.append('<a href="#' + heading[1] + '">' + heading[2] + '</a>')
+        sections.append('<section><span class="number">' + str(len(sections) + 1).zfill(2)
+                        + '</span><div>' + part + '</div></section>')
+
+    tabs = [('index.html', 'Proposal'), ('milestone.html', 'Milestone Report'),
+            ('algorithm.html', 'Algorithm Specification'), ('final.html', 'Final Report')]
+    links = ['<a href="' + href + '"' + (' aria-current="page"' if href == 'final.html' else '')
+             + '>' + ('<strong>' + name + '</strong>' if href == 'final.html' else name) + '</a>'
+             for href, name in tabs]
+    page = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    page += '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    page += '<title>CUDA-Accelerated Multi-Exposure Image Fusion — Final Report</title>'
+    page += '<link rel="stylesheet" href="assets/style.css">'
+    page += '<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"></script>'
+    page += '</head><body><a class="skip" href="#final-report">Skip to final report</a>'
+    page += '<header aria-label="Project documents"><div>' + ' &nbsp; / &nbsp; '.join(links) + '</div></header>'
+    page += '<main><div class="hero"><h1>CUDA-Accelerated Multi-Exposure Image Fusion</h1>'
+    page += '<div class="team"><div><span>TEAM</span>Estella Xie<br>Junhao Li</div></div></div>'
+    page += '<div class="document final-report" id="final-report"><aside><div class="eyebrow">IN THIS REPORT</div>'
+    page += '<nav aria-label="Final report sections">' + ''.join(navigation) + '</nav>'
+    page += '<a href="docs/final_report.tex" download>Download LaTeX source</a></aside><article>'
+    page += '\n'.join(sections) + '</article></div></main>'
+    page += '<footer>Estella Xie &amp; Junhao Li · 15-618 · CUDA-Accelerated Multi-Exposure Image Fusion</footer></body></html>'
+    (ROOT / 'final.html').write_text(page)
+    print('Built final.html from docs/final_report.tex')
+
+
 if __name__ == '__main__':
-    build('docs/proposal.md', 'index.html', 'Proposal')
-    build('docs/proposal.md', 'proposal.html', 'Proposal')
-    build('docs/milestone.md', 'milestone.html', 'Milestone Report')
-    build('docs/algorithm.md', 'algorithm.html', 'Algorithm Specification')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--final-only', action='store_true', help='rebuild only the final report')
+    args = parser.parse_args()
+    if not args.final_only:
+        build('docs/proposal.md', 'index.html', 'Proposal')
+        build('docs/proposal.md', 'proposal.html', 'Proposal')
+        build('docs/milestone.md', 'milestone.html', 'Milestone Report')
+        build('docs/algorithm.md', 'algorithm.html', 'Algorithm Specification')
+    build_final_report()

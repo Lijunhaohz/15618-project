@@ -142,17 +142,23 @@ submission PDF at [docs/milestone.pdf](docs/milestone.pdf). The project homepage
 shows the milestone and revised schedule; [proposal.html](proposal.html)
 preserves the original proposal.
 
-After editing the report, proposal, or algorithm specification, rebuild the site:
+The final report is published at [final.html](final.html) and generated from
+[docs/final_report.tex](docs/final_report.tex). Rebuilding the site requires
+Pandoc and either `pdftoppm` (Poppler) or macOS `sips` for the report figures.
+Install Pandoc, then rebuild the final report after editing it:
 
 ```sh
-python3 scripts/build_site.py
+python3 scripts/build_site.py --final-only
 python3 -m http.server 8000
 ```
 
-Open http://localhost:8000. The script reads `docs/milestone.md` and
-`docs/proposal.md` and `docs/algorithm.md`; generated pages and report figures
-should be committed with the source documents. The algorithm page uses MathJax
-from a CDN to render equations; without it, their TeX source remains visible.
+Open http://localhost:8000. Running the script without `--final-only` also
+overwrites the other pages with content generated from `docs/milestone.md`,
+`docs/proposal.md`, and `docs/algorithm.md`. Generated pages and report figures
+should be committed with the source documents. Set
+`PANDOC` to the executable path if it is not on `PATH`. The algorithm and final
+report pages use MathJax from a CDN to render equations; without it, their TeX
+source remains visible.
 Publishing requires deploying the repository through
 GitHub Pages. The expected project URL is
 https://Lijunhaohz.github.io/15618-project/; local generation does not publish it.
