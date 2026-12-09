@@ -22,23 +22,16 @@
 \maketitle
 
 \section*{Summary}
-We implemented a serial CPU reference and a CUDA implementation of
-multi-exposure image fusion, and investigated how execution order and memory
-management affect performance. On the Memorial scene at $484 \times 714$
-pixels and five pyramid levels, our final resident CUDA implementation on
-an NVIDIA RTX 2080 achieved $11.40$--$12.94\times$ speedup over the serial
-reference on an Intel Core i7-9700 for 3, 9, and 14 exposures. In a separate 14-exposure
-comparison, two-pass incremental execution reduced peak requested GPU-buffer
-memory from 206.760 to 20.866 MiB, at a 12.0\% increase in wall time.
-We also implemented shared-memory tiling, kernel fusion, buffer reuse,
-stage-level synchronization, optional input caching, and a memory-budget
-planner. Deliverables include a command-line application, correctness tests,
-experiment scripts, and visual examples. At the parallelism competition, we
-plan to demonstrate the command-line application, show the Memorial exposures
-alongside the fused output, and present the measured runtime and GPU-buffer
-memory trade-off between resident and incremental execution. The final-stage
-performance comparison also covers Memorial and Corridor at two resolutions,
-although all measurements use one GPU.
+We implemented multi-exposure image fusion in CUDA with a serial CPU
+reference, using buffer reuse, kernel fusion, and reduced synchronization
+alongside memory-budgeted execution.
+On a GHC machine with an NVIDIA RTX 2080 and an Intel Core i7-9700, the final
+resident CUDA implementation achieved $11.2$--$15.3\times$ speedup over the
+serial reference across the tested Memorial and Corridor workloads. Our
+deliverables include a command-line application, correctness tests, and
+experiment scripts. At the parallelism competition, we plan to demonstrate
+image fusion and the runtime--memory trade-off between resident and
+incremental execution.
 
 \section{Background}
 \subsection{Problem and Algorithm}
@@ -175,7 +168,7 @@ debugging. Host--device copies and allocation operations can still block.
 The CPU reference is serial rather than a multithreaded CPU baseline.
 
 \subsection{Execution Strategies: Memory-Aware Planning}
-The original CPU and CUDA baseline use \textbf{resident execution}, where all exposures are uploaded, weights are
+The original CUDA baseline use \textbf{resident execution}, where all exposures are uploaded, weights are
 normalized across the complete bracket, and image and weight pyramids remain
 on the device through blending. This avoids recomputing weights but makes
 per-exposure storage grow with $N$. To support large $N$ within limited memory, we introduce 
@@ -225,8 +218,8 @@ The resident baseline allocated a horizontal reduction buffer for each
 Gaussian reduction. Because these temporary buffers are needed sequentially,
 we changed the implementation to reuse a sufficiently large buffer across
 exposures and pyramid levels. This reduces calls to both \texttt{cudaMalloc}
-and \texttt{cudaFree} without changing the computation. The measured effects
-are reported in the \hyperref[par:gpu-buffer-reuse]{GPU buffer reuse results}.
+and \texttt{cudaFree} without changing the computation
+(\hyperref[par:gpu-buffer-reuse]{results}).
 
 \paragraph{Shared-memory tiling and Laplacian execution.}
 The overlapping neighborhoods in Gaussian reduction suggested that a tile
@@ -236,8 +229,8 @@ approach did not improve the tested Gaussian workloads; we therefore did not
 treat shared-memory reuse as an automatic win. In parallel, we targeted the
 Laplacian stage by combining vertical expansion with subtraction, writing
 the difference directly instead of materializing an expanded image and
-launching a separate subtraction kernel. The comparisons are reported in
-the \hyperref[par:tiling-fusion-results]{tiling and fusion results}.
+launching a separate subtraction kernel
+(\hyperref[par:tiling-fusion-results]{results}).
 
 \paragraph{Kernel fusion.}
 The expansion--subtraction path removes an intermediate, but each exposure's
@@ -248,23 +241,18 @@ storing a per-exposure Laplacian pyramid in resident execution and a
 batch-sized Laplacian buffer in incremental execution. Horizontal expansion
 still uses a scratch buffer, and the coarsest Gaussian level is blended
 directly. Its measured effects are reported in the
-\hyperref[par:fused-accumulation-results]{fused Laplacian accumulation
-results}.
+\hyperref[par:fused-accumulation-results]{fusion results}.
 
 \paragraph{Synchronization reduction.}
 The execution trace showed synchronization after each kernel even though
 launches in the default stream already execute in order. We moved checked
 synchronization to stage or batch boundaries to avoid unnecessary device-wide
 waits. Copies, allocations, numerical checks, and event waits can still
-block. The measured effects are reported in the
-\hyperref[par:synchronization-results]{synchronization results}.
+block (\hyperref[par:synchronization-results]{results}).
 
 \section{Results}
 \label{sec:results}
 \subsection{Experimental Setup and Methodology}
-
-Our experiments consist of two parts: a comprehensive evaluation of performance across different scenes, 
-resolutions, and exposure counts, and a detailed ablation study of the effects of various optimizations.
 
 The \textbf{comprehensive experiment} compares performance on two scenes
 and resolutions: \textbf{Memorial} at $484 \times 714$ pixels with 3, 9, and 16
@@ -431,6 +419,46 @@ and Gaussian pyramid reductions are performed one exposure at a time. Any
 savings from processing fewer batches may therefore be offset by the larger
 working set and other execution costs. 
 
+\paragraph{Resident compute interval.}
+We separately compared the original CUDA baseline and final CUDA implementation
+over the same six workloads, both in resident mode. The baseline uses its
+original per-kernel synchronization; the final implementation enables buffer
+reuse, fused neighborhoods, fused Laplacian accumulation, and stage
+synchronization, with input caching off. Table~\ref{tab:resident-compute} reports the median of
+20 CUDA event intervals per configuration and the ratio of those medians.
+
+\begin{table}[h]
+  \centering
+  \begin{singlespace}
+  \small
+  \caption{Resident CUDA compute intervals, measured after input upload and
+  before final output download. Times are medians in milliseconds; speedup is
+  the baseline median divided by the final median.}
+  \label{tab:resident-compute}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Scene & Exposures & Baseline (ms) & Final (ms) & Speedup \\
+    \midrule
+    Memorial & 3  & 3.544  & 1.501  & $2.36\times$ \\
+    Memorial & 9  & 6.870  & 3.243  & $2.12\times$ \\
+    Memorial & 16 & 11.198 & 4.975  & $2.25\times$ \\
+    Corridor & 3  & 24.477 & 15.856 & $1.54\times$ \\
+    Corridor & 5  & 37.337 & 22.532 & $1.66\times$ \\
+    Corridor & 7  & 48.102 & 29.180 & $1.65\times$ \\
+    \bottomrule
+  \end{tabular}
+  \end{singlespace}
+\end{table}
+
+The event interval includes the kernels and any intervening allocation,
+synchronization, small validation-flag transfers, and GPU idle time. The final implementation
+is $1.54$--$2.36\times$ faster in this interval, compared with
+$1.19$--$1.40\times$ on the uninstrumented end-to-end wall medians in this
+separate experiment. Costs outside the interval, including input validation
+and image transfers, reduce the end-to-end benefit. The 16-exposure Memorial
+baseline interval ranged from 11.001 to 19.271 ms, illustrating run-to-run
+variation.
+
 \subsection{Optimization Ablations and Memory Trade-offs}
 \label{subsec:optimization-ablations}
 \paragraph{GPU buffer reuse.}\label{par:gpu-buffer-reuse}
@@ -529,19 +557,15 @@ between off and on for each input set.
 
 The fused vertical expansion, subtraction, and blending are charged to the
 Laplacian stage, so individual stage timings are not directly comparable to
-the original path. The detailed results are available in the
-\href{../results/fused-accumulation-result/resident.md}{resident} and
-\href{../results/fused-accumulation-result/analysis.md}{incremental}
-experiment reports.
+the original path.
 
 \paragraph{Resident versus incremental.}
 In a separate five-level experiment with fused neighborhoods and caching
 off, incremental execution held peak requested buffers to 20.866 MiB for
 all three exposure counts in Table~\ref{tab:incremental}. At 14 exposures
-this is an 89.9\% reduction, with a 12.0\% wall-time increase. Repeated
-uploads and weight calculation explain additional work in the algorithm,
-but their individual contributions to this wall-time difference have not
-been isolated.
+this is an 89.9\% reduction, with a 12.0\% wall-time increase. The individual
+contributions of repeated uploads and weight calculation to this difference
+have not been isolated.
 
 \begin{table}[h]
   \centering
@@ -559,15 +583,6 @@ been isolated.
   \end{tabular}
 \end{table}
 
-\begin{figure}[h]
-  \centering
-  \includegraphics[width=0.85\linewidth]{../results/incremental-mode-fusion-result/incremental-comparison.png}
-  \caption{Resident and incremental execution trade-offs in the recorded
-  Memorial experiment. The comparison uses fused neighborhoods and reports
-  requested GPU-buffer memory, not total device consumption.}
-  \label{fig:tradeoff}
-\end{figure}
-
 \paragraph{Batch size and planner.}
 A later 14-exposure sweep used 12 rounds, three warmups and five trials per
 configuration, stage synchronization, fused neighborhoods, and no cache.
@@ -581,15 +596,13 @@ variation also matters when comparing close results.
 
 \paragraph{Synchronization.}\label{par:synchronization-results}
 Table~\ref{tab:sync} summarizes the rotated synchronization ablation. The
-reported improvement is the median of paired per-round percentage changes,
-not necessarily the percentage obtained by dividing the displayed medians.
+reported improvement is the median of paired per-round percentage changes.
 In separate single Nsight Systems profiles of three exposures, device-wide
 synchronization calls fell from 104 to zero when stage synchronization was
 enabled, with 6 resident or 7 incremental stream synchronization calls
 instead; kernel launches remained 104 and 129, respectively. Synchronization
 API time includes waiting for GPU work and profiling effects and therefore
-is not pure CPU overhead. Copies, allocation, numerical checks, and event
-waits can still block.
+is not pure CPU overhead.
 
 \begin{table}[h]
   \centering
@@ -613,22 +626,76 @@ waits can still block.
   \end{tabular}
 \end{table}
 
-Together, the ablations show that the optimizations address different costs.
-Scratch reuse reduces allocations, while fused accumulation reduces both
-runtime and buffer use. Stage synchronization improves wall time without
-changing the kernel count. Shared-memory tiling, in contrast, did not improve
-the measured cases. Incremental execution offers 
-time--memory trade-offs rather than a single universally fastest mode.
+Together, the ablations show that the optimizations address different costs,
+while execution strategies trade runtime against memory use.
 
 \subsection{Bottlenecks and Deeper Analysis}
-To investigate the final implementation, we measured resident execution and
-incremental execution with input caching off and on for the three- and
-largest-exposure cases in Section~3.3. All use five levels, stage
-synchronization, fused neighborhoods and fused accumulation. Three rounds
-rotate the configuration order; each has two warmups and five measured
-trials. Table~\ref{tab:bottleneck-cache} reports medians of the 15
-uninstrumented wall samples, and the median of the three per-round paired
-cache improvements. These are separate runs from Section~3.3.
+
+\paragraph{End-to-end time breakdown.}
+Table~\ref{tab:wall-breakdown} divides instrumented final resident fusion calls
+for the three- and largest-exposure cases from Section~3.3 into host wall-clock
+intervals. Each percentage is the sum of a component's 20 sample times divided
+by the sum of the corresponding complete call times. Setup includes planning,
+initial device allocations, and unmarked time; later allocations are included
+in the stage that performs them.
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Resident CUDA fusion wall-time breakdown. Entries are percentages
+  of total measured time, except the mean complete call time in milliseconds.
+  Image loading and saving are excluded from wall time.}
+  \label{tab:wall-breakdown}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Component & Memorial 3 & Memorial 16 & Corridor 3 & Corridor 7 \\
+    \midrule
+    Input validation & 39.1 & 50.6 & 41.6 & 50.9 \\
+    Setup and initial allocation & 2.6 & 0.7 & 0.3 & 0.2 \\
+    Input upload & 15.0 & 22.3 & 16.5 & 20.4 \\
+    Weights and normalization & 3.0 & 2.3 & 1.7 & 2.0 \\
+    Gaussian pyramids & 5.0 & 4.7 & 2.4 & 2.8 \\
+    Laplacian and blend & 6.2 & 6.1 & 4.6 & 5.1 \\
+    Reconstruction & 7.2 & 2.0 & 3.7 & 1.9 \\
+    Output and download & 9.1 & 2.2 & 20.5 & 10.7 \\
+    Cleanup & 12.7 & 9.0 & 8.7 & 6.1 \\
+    \midrule
+    Mean wall (ms) & 7.54 & 31.51 & 130.44 & 249.72 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Input validation, a CPU scan for finite values in $[0,1]$, is the largest
+region; upload, output, and cleanup also account for substantial time. These
+intervals include launches, allocations, synchronization, and waits, not just
+GPU kernel time. The paired median difference between instrumented and
+uninstrumented calls was $-0.09\%$ to $0.05\%$, though measurement perturbation
+cannot be ruled out.
+
+\paragraph{Kernel work and parallelism.}
+In single resident timelines for 16 Memorial and seven Corridor exposures,
+reduction, expansion, and fused expansion--accumulation accounted for 86.3\%
+and 81.3\% of summed GPU kernel durations, respectively. Nsight Compute profiles
+of selected reduction launches show that parallelism changes with level size:
+fine and coarse levels achieved 86.1\% and 24.3\% active-warps occupancy for
+Memorial, versus 87.4\% and 83.7\% for Corridor. These individual replayed
+launches suggest coarse levels can underutilize the GPU for the smaller image;
+they do not measure the cost of dependencies between levels.
+
+For the same fine-level reduction launches, DRAM throughput was 53.1\% and
+61.3\% of measured peak for Memorial and Corridor; fused accumulation reached
+63.3\% and 71.2\%. This suggests substantial memory traffic but does not prove
+that the kernels or pipeline are memory-bound. The approximately 30--32 threads
+executed per warp instruction are not a direct measure of branch divergence.
+Controlled tests to distinguish divergence, memory bandwidth, and computation
+costs are left for future work.
+
+\paragraph{Transfers and synchronization.}
+Table~\ref{tab:bottleneck-cache} compares incremental execution with and
+without input caching in separate runs from Section~3.3. Each wall time is
+the median of 15 uninstrumented samples; improvements are medians of three
+per-round paired comparisons. All cases use five levels, stage synchronization,
+fused neighborhoods, and fused accumulation.
 
 \begin{table}[h]
   \centering
@@ -649,74 +716,44 @@ cache improvements. These are separate runs from Section~3.3.
   \end{tabular}
 \end{table}
 
-\paragraph{Transfers and synchronization.}
-Caching improved all three paired rounds for each workload, but increased the
-buffer peak. In separate single Nsight Systems traces of seven Corridor
-exposures, uncached incremental execution uploaded 1,056.96 MB in 122.12 ms,
-while caching uploaded 528.48 MB in 53.71 ms. These are summed GPU copy
-durations, not uninstrumented wall times; the traces also include profiler
-overhead. Both paths still recompute weights, so the intervention supports a
-transfer contribution but does not isolate a pure PCIe cost or explain the
-entire resident--incremental difference.
-For the same Corridor workload, the separate resident trace recorded
-528.48 MB of uploads in 53.25 ms and 30.39 ms of summed kernel durations.
-The resident uninstrumented wall median in this experiment was 255.10 ms;
-the instrumented trace times do not form an exact breakdown of that median.
+Caching improved all three paired rounds for each workload, at the cost of a
+higher buffer peak. In separate single Nsight Systems traces of seven Corridor
+exposures, caching halved uploaded data from 1,056.96 to 528.48 MB and reduced
+upload time from 122.12 to 53.71 ms. Both paths still recompute weights, so this
+supports a transfer contribution without isolating pure PCIe cost or explaining
+the entire resident--incremental difference.
 
 We also repeated the synchronization ablation on the final fused-accumulation
 build with caching off. For three and 14 Memorial exposures, eight rotated
-rounds with three trials each gave median paired improvements from per-kernel
-to stage synchronization of 4.25\% and 6.16\%, respectively, in resident
-mode, and 3.83\% and 4.67\% in incremental mode. Some individual rounds went
-in the opposite direction. Thus synchronization overhead affects performance,
-but its contribution varies and cannot be equated with all GPU idle time.
+rounds with three trials each gave median paired improvements of about
+4\%--6\% from per-kernel to stage synchronization across resident and
+incremental execution. Some individual rounds went in the opposite direction.
 
-\paragraph{Kernel work and parallelism.}
-In single resident timelines for 16 Memorial and seven Corridor exposures,
-reduction, expansion, and fused expansion--accumulation together accounted
-for 86.3\% and 81.3\%, respectively, of summed GPU kernel durations. These
-are shares of kernel time, not of end-to-end wall time. Dependencies between
-pyramid levels and the weight sum constrain scheduling even though each
-level exposes pixel parallelism.
-
-Nsight Compute profiles of selected resident launches show that this
-parallelism changes with level size. For Memorial, one reduction launch at a
-fine level used 2,025 blocks and achieved 86.1\% active-warps occupancy;
-its coarse-level counterpart used 33 blocks and achieved 24.3\%. The
-corresponding Corridor launches used 36,864 and 576 blocks, with 87.4\%
-and 83.7\% occupancy. These individual, replayed launches suggest that
-coarse levels can underutilize the GPU for the smaller image, but do not
-measure the performance cost of the dependencies themselves.
-
-For the same fine-level reduction launches, DRAM throughput was 53.1\% and
-61.3\% of measured peak for Memorial and Corridor; fused accumulation reached
-63.3\% and 71.2\%. These figures suggest substantial memory traffic, but
-alone do not prove that the kernels or pipeline are memory-bound. The
-selected launches executed approximately 30--32 threads per warp instruction;
-this is not a direct measurement of branch divergence. We therefore cannot
-determine whether divergence, memory bandwidth, or computation is the
-dominant remaining kernel bottleneck without additional controlled tests.
+\paragraph{Implications.}
+Eliminating all input-validation time for Corridor 7 would give at most about
+$2.03\times$ improvement if all other costs were unchanged; this is an
+illustrative upper bound, not an observed speedup. Similarly, the end-to-end
+benefit of reducing pyramid costs is limited by their smaller wall-time shares.
 
 \subsection{Goals, Limitations, and Future Work}
 The project achieved its main implementation goals: a CUDA pipeline that
 agrees numerically with the serial CPU reference, targeted optimizations,
 and memory-budgeted execution for inputs that do not fit the resident plan.
-The experiments also show that not every optimization helps: tiling did not
-improve the tested cases, and larger batches were not always faster.
 
-The GPU was a reasonable target for the tested workloads: the final resident
-plan substantially outperformed the serial CPU reference in both scenes,
-even with transfers and allocation included. The comparison does not include
-an optimized multicore or vectorized CPU implementation. The two scenes also
-differ in content as well as resolution, so they do not form a controlled
+The GPU substantially outperformed the serial CPU reference, but without an
+optimized multicore or vectorized CPU comparison, we cannot determine whether
+it would outperform a parallel CPU implementation. The two scenes also differ
+in content as well as resolution, so they do not form a controlled
 resolution-scaling experiment.
 
 Future work should compare against a parallel CPU implementation, test more
 scenes and controlled resolutions, and validate planner estimates beyond the
-tested workloads. The planner currently targets feasibility rather than
-minimum time. Profiling additional workloads and measuring transfer overlap
-with double buffering would help determine whether transfer, synchronization,
-or level-specific kernel tuning offers the best next improvement.
+tested workloads. Parallel or vectorized input validation, or avoiding repeat
+validation for genuinely immutable, already-validated inputs, could reduce
+validation cost while preserving the input contract. Profiling additional
+workloads and measuring transfer overlap with double buffering would help
+determine whether transfer, synchronization, or level-specific kernel tuning
+offers the best next improvement.
 
 \begin{thebibliography}{9}
 \bibitem{mertens2007}
