@@ -696,8 +696,6 @@ selected launches executed approximately 30--32 threads per warp instruction;
 this is not a direct measurement of branch divergence. We therefore cannot
 determine whether divergence, memory bandwidth, or computation is the
 dominant remaining kernel bottleneck without additional controlled tests.
-The detailed samples, traces, and counter scope are documented in the
-\href{../results/bottleneck-analysis/README.md}{bottleneck experiment record}.
 
 \subsection{Goals, Limitations, and Future Work}
 The project achieved its main implementation goals: a CUDA pipeline that
@@ -761,7 +759,7 @@ NVIDIA. ``Nsight Compute CLI User Guide.''
   runs and evaluated scratch reuse, neighborhood variants, and the
   runtime--memory trade-offs of incremental execution and budget-based
   planning. Contributed to the project website and milestone write-up and
-  ran the final matched CPU/CUDA benchmark and validation on GHC40.
+  ran the final matched CPU/CUDA benchmark and validation on GHC machine.
   \item \textbf{Junhao Li (50\%).} Implemented the serial CPU reference
   and original resident CUDA pipeline, including pyramid construction,
   blending, and reconstruction. Built the command-line application,
