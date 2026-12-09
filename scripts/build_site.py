@@ -258,6 +258,7 @@ def build_final_report():
         body = re.sub('<' + tag + '>', lambda match: match[0] + name + ' '
                       + str(next(counter)) + ': ', body)
     parts = re.split(r'(?=<h2\b)', body)
+    intro = parts.pop(0)
     navigation, sections = [], []
     for part in parts:
         heading = re.match(r'<h2[^>]*\bid="([^"]+)"[^>]*>(.*?)</h2>', part, re.S)
@@ -282,9 +283,11 @@ def build_final_report():
     page += '</head><body><a class="skip" href="#final-report">Skip to final report</a>'
     page += '<header aria-label="Project documents"><div>' + ' &nbsp; / &nbsp; '.join(links) + '</div></header>'
     page += '<main><div class="hero"><h1>CUDA-Accelerated Multi-Exposure Image Fusion</h1>'
-    page += '<div class="team"><div><span>TEAM</span>Estella Xie<br>Junhao Li</div></div></div>'
+    page += '<div class="team"><div><span>TEAM</span>Estella Xie<br>Junhao Li</div></div>'
+    page += '<div class="project-url">' + intro + '</div></div>'
     page += '<div class="document final-report" id="final-report"><aside><div class="eyebrow">IN THIS REPORT</div>'
     page += '<nav aria-label="Final report sections">' + ''.join(navigation) + '</nav>'
+    page += '<a href="docs/final_report.pdf" download>Download PDF</a><br>'
     page += '<a href="docs/final_report.tex" download>Download LaTeX source</a></aside><article>'
     page += '\n'.join(sections) + '</article></div></main>'
     page += '<footer>Estella Xie &amp; Junhao Li · 15-618 · CUDA-Accelerated Multi-Exposure Image Fusion</footer></body></html>'
